@@ -11,6 +11,7 @@ const shouldZip = process.argv.includes("--zip");
 
 fs.rmSync(distDir, { recursive: true, force: true });
 fs.mkdirSync(path.join(distDir, "schemas"), { recursive: true });
+fs.mkdirSync(path.join(distDir, "icons"), { recursive: true });
 
 const sharedConfig = {
   bundle: true,
@@ -39,6 +40,16 @@ fs.copyFileSync(path.join(pkgDir, "stylesheet.css"), path.join(distDir, "stylesh
 fs.copyFileSync(
   path.join(pkgDir, "schemas", "org.gnome.shell.extensions.tessergrid.gschema.xml"),
   path.join(distDir, "schemas", "org.gnome.shell.extensions.tessergrid.gschema.xml"),
+);
+
+const sharedIconsDir = path.resolve(pkgDir, "..", "..", "assets", "icons");
+fs.copyFileSync(
+  path.join(sharedIconsDir, "tessergrid-symbolic.svg"),
+  path.join(distDir, "icons", "tessergrid-symbolic.svg"),
+);
+fs.copyFileSync(
+  path.join(sharedIconsDir, "tessergrid.svg"),
+  path.join(distDir, "icons", "tessergrid.svg"),
 );
 
 // Compile GSettings schema if glib-compile-schemas is available on host (Linux CI / desktop)

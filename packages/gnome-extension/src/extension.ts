@@ -1,6 +1,6 @@
 import Clutter from "gi://Clutter";
 import GLib from "gi://GLib";
-import type Gio from "gi://Gio";
+import Gio from "gi://Gio";
 import Meta from "gi://Meta";
 import Shell from "gi://Shell";
 import St from "gi://St";
@@ -428,8 +428,9 @@ export default class TesserGridExtension extends Extension {
 
   private installPanelIndicator(): void {
     const indicator = new PanelMenu.Button(0.0, "TesserGrid", false);
+    const iconFile = Gio.File.new_for_path(`${this.path}/icons/tessergrid-symbolic.svg`);
     const icon = new St.Icon({
-      icon_name: "view-grid-symbolic",
+      gicon: new Gio.FileIcon({ file: iconFile }),
       style_class: "system-status-icon",
     });
     indicator.add_child(icon);

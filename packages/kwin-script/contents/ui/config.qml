@@ -14,6 +14,30 @@ ColumnLayout {
     property alias cfg_lockGridLayout: lockGridCheck.checked
     property alias cfg_excludedAppIdentifiers: excludedField.text
 
+    RowLayout {
+        spacing: 12
+        Image {
+            source: "../icons/tessergrid.svg"
+            sourceSize.width: 40
+            sourceSize.height: 40
+            Layout.preferredWidth: 40
+            Layout.preferredHeight: 40
+            smooth: true
+        }
+        ColumnLayout {
+            spacing: 2
+            Label {
+                text: "TesserGrid for KDE Plasma 6"
+                font.bold: true
+                font.pixelSize: 15
+            }
+            Label {
+                text: "Customizable regular and dynamic mosaic window tiling"
+                opacity: 0.72
+            }
+        }
+    }
+
     CheckBox {
         id: enableDragCheck
         text: "Enable Drag-to-Snap Overlay"

@@ -308,12 +308,14 @@ export default class TesserGridPreferences extends ExtensionPreferences {
     aboutPage.add(excludedGroup);
 
     const aboutGroup = new Adw.PreferencesGroup({ title: "About TesserGrid" });
-    aboutGroup.add(
-      new Adw.ActionRow({
-        title: "TesserGrid for GNOME",
-        subtitle: `Version ${this.metadata["version-name"] ?? "0.1.0"} · GNU GPL v3.0 · github.com/TesserGrid/tessergrid-linux`,
-      }),
-    );
+    const aboutRow = new Adw.ActionRow({
+      title: "TesserGrid for GNOME",
+      subtitle: `Version ${this.metadata["version-name"] ?? "0.1.0"} · GNU GPL v3.0 · github.com/TesserGrid/tessergrid-linux`,
+    });
+    const appIcon = Gtk.Image.new_from_file(`${this.path}/icons/tessergrid.svg`);
+    appIcon.pixel_size = 40;
+    aboutRow.add_prefix(appIcon);
+    aboutGroup.add(aboutRow);
     aboutPage.add(aboutGroup);
     window.add(aboutPage);
   }

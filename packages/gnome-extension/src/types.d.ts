@@ -40,6 +40,9 @@ declare module "gi://Gio" {
     }
     export const FileCreateFlags: { REPLACE_DESTINATION: number };
     export const File: { new_for_path(path: string): GioFile };
+    export class FileIcon {
+      constructor(opts: { file: GioFile });
+    }
     export class Settings {
       constructor(opts: { schema_id: string });
       get_string(key: string): string;
@@ -148,6 +151,7 @@ declare module "gi://St" {
       text?: string;
       label?: string;
       icon_name?: string;
+      gicon?: unknown;
       x_expand?: boolean;
       y_expand?: boolean;
       x_align?: number;
@@ -211,6 +215,10 @@ declare module "gi://Gtk" {
       constructor(opts?: { orientation?: number; spacing?: number });
       append(child: unknown): void;
     }
+    export class Image {
+      static new_from_file(filename: string): Image;
+      pixel_size: number;
+    }
     export class Entry {
       constructor(opts?: { placeholder_text?: string; hexpand?: boolean });
       get_text(): string;
@@ -264,6 +272,7 @@ declare module "gi://Adw" {
     }
     export class ActionRow {
       constructor(opts: { title: string; subtitle?: string });
+      add_prefix(widget: unknown): void;
       add_suffix(widget: unknown): void;
       set_subtitle(text: string): void;
     }
@@ -283,6 +292,7 @@ declare module "gi://Adw" {
 declare module "resource:///org/gnome/shell/extensions/extension.js" {
   export class Extension {
     readonly metadata: { uuid: string; name: string; "version-name"?: string };
+    readonly path: string;
     constructor(metadata: unknown);
     getSettings(schema?: string): import("gi://Gio").default.GioSettings;
     openPreferences(): void;
@@ -292,6 +302,7 @@ declare module "resource:///org/gnome/shell/extensions/extension.js" {
 declare module "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js" {
   export class ExtensionPreferences {
     readonly metadata: { uuid: string; name: string; "version-name"?: string };
+    readonly path: string;
     getSettings(schema?: string): import("gi://Gio").default.GioSettings;
   }
 }
