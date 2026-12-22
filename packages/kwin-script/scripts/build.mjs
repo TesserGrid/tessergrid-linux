@@ -19,7 +19,7 @@ await esbuild.build({
   outfile: path.join(distDir, "contents", "code", "kwinEngine.mjs"),
   bundle: true,
   format: "esm",
-  target: "es2022",
+  target: "es2015",
   platform: "neutral",
   mainFields: ["module", "main"],
   logLevel: "info",

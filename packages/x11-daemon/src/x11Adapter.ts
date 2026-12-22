@@ -9,15 +9,15 @@ import type {
 } from "@tessergrid/grid-core";
 import type { NodePresetStore } from "@tessergrid/grid-core/node";
 import {
-  applyGtkFrameExtents,
+  applyX11FrameExtents,
+  normalizeX11ClientFrame,
   parseActiveWindowId,
-  parseGtkFrameExtents,
+  parseFrameExtents,
   parseNetWorkarea,
   parseWmClass,
   parseXdotoolGeometry,
   parseXpropCardinal,
   parseXrandrListMonitors,
-  stripGtkFrameExtents,
 } from "./x11Parsers.js";
 
 function runCmd(bin: string, args: string[]): string | null {
@@ -101,18 +101,22 @@ export class X11CompositorAdapter implements CompositorAdapter {
     const geomRaw = runCmd("xdotool", ["getwindowgeometry", "--shell", windowID]);
     const rawRect = geomRaw ? parseXdotoolGeometry(geomRaw) : null;
     if (!rawRect) return null;
-    const extRaw = runCmd("xprop", ["-id", windowID, "_GTK_FRAME_EXTENTS"]);
-    const extents = extRaw ? parseGtkFrameExtents(extRaw) : { left: 0, right: 0, top: 0, bottom: 0 };
-    return stripGtkFrameExtents(rawRect, extents);
+    const gtkRaw = runCmd("xprop", ["-id", windowID, "_GTK_FRAME_EXTENTS"]);
+    const netRaw = runCmd("xprop", ["-id", windowID, "_NET_FRAME_EXTENTS"]);
+    const gtkExtents = gtkRaw ? parseFrameExtents(gtkRaw) : { left: 0, right: 0, top: 0, bottom: 0 };
+    const netExtents = netRaw ? parseFrameExtents(netRaw) : { left: 0, right: 0, top: 0, bottom: 0 };
+    return normalizeX11ClientFrame(rawRect, gtkExtents, netExtents);
   }
 
   setWindowFrame(windowID: string, frame: Rect): boolean {
     // Unmaximize before moving/resizing so EWMH window managers apply the exact rect.
     runCmd("wmctrl", ["-i", "-r", windowID, "-b", "remove,maximized_vert,maximized_horz"]);
 
-    const extRaw = runCmd("xprop", ["-id", windowID, "_GTK_FRAME_EXTENTS"]);
-    const extents = extRaw ? parseGtkFrameExtents(extRaw) : { left: 0, right: 0, top: 0, bottom: 0 };
-    const adjusted = applyGtkFrameExtents(frame, extents);
+    const gtkRaw = runCmd("xprop", ["-id", windowID, "_GTK_FRAME_EXTENTS"]);
+    const netRaw = runCmd("xprop", ["-id", windowID, "_NET_FRAME_EXTENTS"]);
+    const gtkExtents = gtkRaw ? parseFrameExtents(gtkRaw) : { left: 0, right: 0, top: 0, bottom: 0 };
+    const netExtents = netRaw ? parseFrameExtents(netRaw) : { left: 0, right: 0, top: 0, bottom: 0 };
+    const adjusted = applyX11FrameExtents(frame, gtkExtents, netExtents);
 
     const spec = `0,${Math.round(adjusted.x)},${Math.round(adjusted.y)},${Math.max(1, Math.round(adjusted.width))},${Math.max(1, Math.round(adjusted.height))}`;
     return runCmd("wmctrl", ["-i", "-r", windowID, "-e", spec]) !== null;

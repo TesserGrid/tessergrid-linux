@@ -67,8 +67,9 @@ node packages/x11-daemon/dist/cli.js undo
 
 ## Testing on macOS with a Linux VM
 
-If you develop on macOS (Apple Silicon or Intel), you can test live GNOME, KDE, and X11 sessions locally with:
-- **[UTM](https://mac.getutm.app/)** (free, Apple Virtualization + VirtIO GPU with hardware acceleration): install **Fedora Workstation** (GNOME Wayland), **Fedora KDE Plasma** (Plasma 6 Wayland), or **Linux Mint / Xubuntu** (X11) ARM64 ISOs and share this workspace folder via VirtioFS.
+If you develop on macOS (Apple Silicon or Intel), you can test GNOME, KDE, and X11 locally with:
+- **[OrbStack](https://orbstack.dev/)** (fastest for headless/automated testing + VNC): `orb create fedora tessergrid-test` automatically mounts this repo and lets you run `gnome-shell --headless --virtual-monitor 1600x900`, `kwin_wayland --virtual --width 1600 --height 900`, and `Xvfb` + Openbox directly from macOS.
+- **[UTM](https://mac.getutm.app/)** (interactive hardware-accelerated GUI window): install Fedora Workstation (GNOME Wayland), Fedora KDE Plasma (Plasma 6 Wayland), or Linux Mint / Xubuntu (X11) and share this workspace folder via VirtioFS.
 - **Nested GNOME Shell testing inside a Linux VM:**
   ```bash
   dbus-run-session -- gnome-shell --nested --wayland

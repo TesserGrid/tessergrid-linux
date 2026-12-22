@@ -40,7 +40,7 @@ export default class TesserGridPreferences extends ExtensionPreferences {
     });
 
     const dragGroup = new Adw.PreferencesGroup({
-      title: "Drag-to-Snap & Resizing",
+      title: "Drag-to-Snap &amp; Resizing",
       description: "Configure how TesserGrid reacts when dragging or resizing windows.",
     });
 
@@ -59,7 +59,7 @@ export default class TesserGridPreferences extends ExtensionPreferences {
     const triggerRow = new Adw.ComboRow({
       title: "Activation Key",
       subtitle: "Key held while dragging a window to show the snap overlay.",
-      model: new Gtk.StringList(ALL_DRAG_TRIGGERS.map(dragTriggerDisplayName)),
+      model: Gtk.StringList.new(ALL_DRAG_TRIGGERS.map(dragTriggerDisplayName)),
       selected: Math.max(0, ALL_DRAG_TRIGGERS.indexOf(state.settings.dragTrigger)),
     });
     triggerRow.connect("notify::selected", () => {
@@ -74,7 +74,7 @@ export default class TesserGridPreferences extends ExtensionPreferences {
     const sweepRow = new Adw.ComboRow({
       title: "Sweep-Span Key",
       subtitle: "Secondary key held while dragging to span multiple tiles.",
-      model: new Gtk.StringList(ALL_SWEEP_MODIFIERS.map(sweepModifierDisplayName)),
+      model: Gtk.StringList.new(ALL_SWEEP_MODIFIERS.map(sweepModifierDisplayName)),
       selected: Math.max(0, ALL_SWEEP_MODIFIERS.indexOf(state.settings.sweepModifier)),
     });
     sweepRow.connect("notify::selected", () => {
@@ -87,7 +87,7 @@ export default class TesserGridPreferences extends ExtensionPreferences {
     dragGroup.add(sweepRow);
 
     const autoSpanRow = new Adw.SwitchRow({
-      title: "Auto-Span Across Dividers & Corners",
+      title: "Auto-Span Across Dividers &amp; Corners",
       active: state.settings.enableDividerAutoSpan,
     });
     autoSpanRow.connect("notify::active", () => {
@@ -153,8 +153,8 @@ export default class TesserGridPreferences extends ExtensionPreferences {
     const categories: ShortcutCategory[] = ["move", "expand", "shrink", "workspace"];
     for (const category of categories) {
       const group = new Adw.PreferencesGroup({
-        title: SHORTCUT_CATEGORY_LABELS[category],
-        description: "Use GTK accelerator syntax, e.g. <Super><Alt>Left.",
+        title: SHORTCUT_CATEGORY_LABELS[category].replaceAll("&", "&amp;"),
+        description: "Use GTK accelerator syntax, e.g. &lt;Super&gt;&lt;Alt&gt;Left.",
       });
       for (const action of ALL_SHORTCUT_ACTIONS) {
         const meta = SHORTCUT_ACTION_METADATA[action];
@@ -216,7 +216,7 @@ export default class TesserGridPreferences extends ExtensionPreferences {
     layoutsPage.add(presetGroup);
 
     const transferGroup = new Adw.PreferencesGroup({
-      title: "Import & Export (macOS ↔ Linux)",
+      title: "Import &amp; Export (macOS ↔ Linux)",
     });
 
     const exportRow = new Adw.ActionRow({

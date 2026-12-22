@@ -83,9 +83,9 @@ export function parseActiveWindowId(output: string): string | null {
 }
 
 /**
- * Parses `xprop -id <win> _GTK_FRAME_EXTENTS` (left, right, top, bottom shadow margins).
+ * Parses `xprop -id <win> _GTK_FRAME_EXTENTS` or `_NET_FRAME_EXTENTS` (left, right, top, bottom).
  */
-export function parseGtkFrameExtents(output: string): GtkFrameExtents {
+export function parseFrameExtents(output: string): GtkFrameExtents {
   const eqIdx = output.indexOf("=");
   if (eqIdx === -1) return { left: 0, right: 0, top: 0, bottom: 0 };
   const nums = output
@@ -96,6 +96,8 @@ export function parseGtkFrameExtents(output: string): GtkFrameExtents {
   if (nums.length < 4) return { left: 0, right: 0, top: 0, bottom: 0 };
   return { left: nums[0]!, right: nums[1]!, top: nums[2]!, bottom: nums[3]! };
 }
+
+export const parseGtkFrameExtents = parseFrameExtents;
 
 /**
  * Parses `xprop -id <win> WM_CLASS`.
@@ -128,22 +130,47 @@ export function parseXdotoolGeometry(output: string): Rect | null {
   return { x, y, width, height };
 }
 
-/** Expands a target visual frame to compensate for GTK CSD invisible shadow extents. */
-export function applyGtkFrameExtents(targetVisual: Rect, extents: GtkFrameExtents): Rect {
+/**
+ * Computes the `wmctrl -e` client geometry from a desired visual outer frame,
+ * accounting for both CSD shadows (`_GTK_FRAME_EXTENTS`) and SSD titlebar/borders (`_NET_FRAME_EXTENTS`).
+ */
+export function applyX11FrameExtents(
+  targetVisual: Rect,
+  gtkExtents: GtkFrameExtents,
+  netExtents: GtkFrameExtents,
+): Rect {
   return {
-    x: targetVisual.x - extents.left,
-    y: targetVisual.y - extents.top,
-    width: Math.max(1, targetVisual.width + extents.left + extents.right),
-    height: Math.max(1, targetVisual.height + extents.top + extents.bottom),
+    x: targetVisual.x - gtkExtents.left,
+    y: targetVisual.y - gtkExtents.top,
+    width: Math.max(
+      1,
+      targetVisual.width + gtkExtents.left + gtkExtents.right - netExtents.left - netExtents.right,
+    ),
+    height: Math.max(
+      1,
+      targetVisual.height + gtkExtents.top + gtkExtents.bottom - netExtents.top - netExtents.bottom,
+    ),
   };
 }
 
-/** Shrinks a raw X11 geometry rect back to its visible frame by stripping CSD shadows. */
-export function stripGtkFrameExtents(rawFrame: Rect, extents: GtkFrameExtents): Rect {
+/**
+ * Converts a raw `xdotool getwindowgeometry` client rect back to the visible outer frame.
+ */
+export function normalizeX11ClientFrame(
+  rawClientFrame: Rect,
+  gtkExtents: GtkFrameExtents,
+  netExtents: GtkFrameExtents,
+): Rect {
   return {
-    x: rawFrame.x + extents.left,
-    y: rawFrame.y + extents.top,
-    width: Math.max(1, rawFrame.width - extents.left - extents.right),
-    height: Math.max(1, rawFrame.height - extents.top - extents.bottom),
+    x: rawClientFrame.x + gtkExtents.left - netExtents.left,
+    y: rawClientFrame.y + gtkExtents.top - netExtents.top,
+    width: Math.max(
+      1,
+      rawClientFrame.width - gtkExtents.left - gtkExtents.right + netExtents.left + netExtents.right,
+    ),
+    height: Math.max(
+      1,
+      rawClientFrame.height - gtkExtents.top - gtkExtents.bottom + netExtents.top + netExtents.bottom,
+    ),
   };
 }

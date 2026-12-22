@@ -4,7 +4,7 @@
   "description": "Snap, span, and organize windows across customizable regular and dynamic mosaic grids on GNOME Wayland and X11.",
   "version": 1,
   "version-name": "0.1.0",
-  "shell-version": ["46", "47", "48", "49"],
+  "shell-version": ["46", "47", "48", "49", "50"],
   "settings-schema": "org.gnome.shell.extensions.tessergrid",
   "gettext-domain": "tessergrid",
   "url": "https://github.com/TesserGrid/tessergrid-linux"

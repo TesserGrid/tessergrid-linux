@@ -271,6 +271,7 @@ export function createKWinEngine(
   let editorDisplay: DisplayInfo | null = null;
   let editorSpaceID: string | null = null;
   let editorDraft: GridLayout | null = null;
+  let controller: TesserGridController;
 
   const adapter: CompositorAdapter = {
     getDisplays: () => host.getDisplays(),
@@ -312,7 +313,7 @@ export function createKWinEngine(
     },
   };
 
-  const controller = new TesserGridController(initialState, adapter);
+  controller = new TesserGridController(initialState, adapter);
 
   function emitEditor(): void {
     if (editorDisplay && editorDraft) {

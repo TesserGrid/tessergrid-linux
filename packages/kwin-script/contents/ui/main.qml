@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Window
+import QtQuick.Window as QtWindow
 import org.kde.kwin
 import "../code/kwinEngine.mjs" as TesserGrid
 
@@ -9,6 +9,7 @@ Item {
     id: root
 
     property var engine: null
+    property var shortcutSpecs: TesserGrid.getKWinShortcutSpecs()
     property var windowMap: ({})
     property var overlayModel: null
     property var editorModel: null
@@ -169,23 +170,30 @@ Item {
 
         syncConfig()
 
-        // Register all 19 global shortcuts in KDE System Settings -> Shortcuts
-        var specs = TesserGrid.getKWinShortcutSpecs()
-        for (var i = 0; i < specs.length; i++) {
-            (function(spec) {
-                KWin.registerShortcut(spec.id, spec.title, spec.defaultKey, function() {
-                    engine.handleShortcut(spec.action)
-                })
-            })(specs[i])
-        }
-
         // Attach to existing & future windows
-        var existing = Workspace.windowList()
+        var existing = Workspace.windows || []
         for (var j = 0; j < existing.length; j++) {
             connectWindow(existing[j])
         }
         Workspace.windowAdded.connect(connectWindow)
         Options.configChanged.connect(syncConfig)
+    }
+
+    // Declarative KWin 6 ShortcutHandler instances (appear in KDE System Settings -> Shortcuts -> KWin)
+    Repeater {
+        model: root.shortcutSpecs
+        delegate: Item {
+            ShortcutHandler {
+                name: modelData.id
+                text: modelData.title
+                sequence: modelData.defaultKey
+                onActivated: {
+                    if (root.engine) {
+                        root.engine.handleShortcut(modelData.action)
+                    }
+                }
+            }
+        }
     }
 
     Timer {
@@ -208,7 +216,7 @@ Item {
     }
 
     // Translucent Drag-to-Snap Overlay Window
-    Window {
+    QtWindow.Window {
         id: overlayWindow
         visible: root.overlayModel !== null
         flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowTransparentForInput | Qt.BypassWindowManagerHint
@@ -284,7 +292,7 @@ Item {
     }
 
     // Toast Notification Window
-    Window {
+    QtWindow.Window {
         visible: root.toastTitle.length > 0 && root.toastDisplay !== null
         flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowTransparentForInput | Qt.BypassWindowManagerHint
         color: "transparent"
@@ -322,7 +330,7 @@ Item {
     }
 
     // Interactive Grid Editor Window
-    Window {
+    QtWindow.Window {
         id: editorWindow
         visible: root.editorModel !== null
         flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint

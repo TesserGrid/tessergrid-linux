@@ -187,7 +187,7 @@ declare module "gi://Gtk" {
     export const Align: { CENTER: number; START: number; END: number; FILL: number };
     export const Orientation: { HORIZONTAL: number; VERTICAL: number };
     export class StringList {
-      constructor(strings: string[]);
+      static new(strings: string[]): StringList;
     }
     export class Adjustment {
       constructor(opts: {

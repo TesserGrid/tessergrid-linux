@@ -4,7 +4,6 @@
   "private": true,
   "description": "TesserGrid for Linux — customizable regular and dynamic mosaic window tiling for GNOME, KDE Plasma 6, and X11.",
   "license": "GPL-3.0-only",
-  "packageManager": "pnpm@12.23.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/TesserGrid/tessergrid-linux.git"

@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyGtkFrameExtents,
+  applyX11FrameExtents,
+  normalizeX11ClientFrame,
   parseActiveWindowId,
-  parseGtkFrameExtents,
+  parseFrameExtents,
   parseNetWorkarea,
   parseWmClass,
   parseXdotoolGeometry,
   parseXpropCardinal,
   parseXrandrListMonitors,
-  stripGtkFrameExtents,
 } from "../src/x11Parsers.js";
 
 describe("X11 EWMH & XRandR parsers", () => {
@@ -52,12 +52,24 @@ describe("X11 EWMH & XRandR parsers", () => {
     const geom = parseXdotoolGeometry("WINDOW=123\nX=100\nY=50\nWIDTH=800\nHEIGHT=600\nSCREEN=0\n");
     expect(geom).toEqual({ x: 100, y: 50, width: 800, height: 600 });
 
-    const extents = parseGtkFrameExtents("_GTK_FRAME_EXTENTS(CARDINAL) = 26, 26, 23, 29");
-    expect(extents).toEqual({ left: 26, right: 26, top: 23, bottom: 29 });
+    const zero = { left: 0, right: 0, top: 0, bottom: 0 };
+    const gtkExtents = parseFrameExtents("_GTK_FRAME_EXTENTS(CARDINAL) = 26, 26, 23, 29");
+    expect(gtkExtents).toEqual({ left: 26, right: 26, top: 23, bottom: 29 });
 
     const visual = { x: 0, y: 32, width: 960, height: 1048 };
-    const compensated = applyGtkFrameExtents(visual, extents);
-    expect(compensated).toEqual({ x: -26, y: 9, width: 1012, height: 1100 });
-    expect(stripGtkFrameExtents(compensated, extents)).toEqual(visual);
+    const csdCompensated = applyX11FrameExtents(visual, gtkExtents, zero);
+    expect(csdCompensated).toEqual({ x: -26, y: 9, width: 1012, height: 1100 });
+    expect(normalizeX11ClientFrame(csdCompensated, gtkExtents, zero)).toEqual(visual);
+
+    const ssdExtents = parseFrameExtents("_NET_FRAME_EXTENTS(CARDINAL) = 1, 1, 22, 1");
+    const ssdCompensated = applyX11FrameExtents(visual, zero, ssdExtents);
+    expect(ssdCompensated).toEqual({ x: 0, y: 32, width: 958, height: 1025 });
+    expect(
+      normalizeX11ClientFrame(
+        { x: 1, y: 54, width: 958, height: 1025 },
+        zero,
+        ssdExtents,
+      ),
+    ).toEqual(visual);
   });
 });

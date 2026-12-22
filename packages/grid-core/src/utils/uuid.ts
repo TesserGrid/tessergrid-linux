@@ -3,7 +3,9 @@
  * Works identically in Node.js, GJS (GNOME Shell), and QJSEngine (KDE KWin).
  */
 export function generateUUID(): string {
-  const g = globalThis as { crypto?: { randomUUID?: () => string; getRandomValues?: (arr: Uint8Array) => Uint8Array } };
+  const g = (typeof globalThis !== "undefined" ? globalThis : {}) as {
+    crypto?: { randomUUID?: () => string; getRandomValues?: (arr: Uint8Array) => Uint8Array };
+  };
   if (typeof g.crypto?.randomUUID === "function") {
     return g.crypto.randomUUID().toUpperCase();
   }
