@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install Linux packaging tools (glib-compile-schemas, zip)
+        run: sudo apt-get update && sudo apt-get install -y libglib2.0-bin zip
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck all packages
+        run: pnpm typecheck
+
+      - name: Build all packages
+        run: pnpm build
+
+      - name: Run unit tests
+        run: pnpm test
+
+      - name: Package GNOME Shell extension & KDE Plasma 6 KWin script
+        run: |
+          pnpm package:gnome
+          pnpm package:kde
+
+      - name: Upload packaged Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tessergrid-linux-packages
+          path: |
+            packages/gnome-extension/*.shell-extension.zip
+            packages/kwin-script/*.kwinscript

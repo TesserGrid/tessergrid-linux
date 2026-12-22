@@ -1,0 +1,23 @@
+{
+  "name": "@tessergrid/grid-core",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Platform-independent grid layout models, split-tree mosaic math, hit-testing, linked-resize calculations, and cross-platform JSON persistence for TesserGrid.",
+  "license": "GPL-3.0-only",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/persistence/nodePresetStore.d.ts",
+      "import": "./dist/persistence/nodePresetStore.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf dist"
+  }
+}

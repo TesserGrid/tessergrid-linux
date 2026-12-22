@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.tessergrid" path="/org/gnome/shell/extensions/tessergrid/">
+    <key name="workspace-state" type="s">
+      <default>""</default>
+      <summary>Serialized TesserGrid WorkspaceState JSON</summary>
+      <description>Stores grid layouts, per-monitor and per-workspace assignments, and user settings.</description>
+    </key>
+
+    <key name="move-left" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;Left']</default>
+      <summary>Move Window Left</summary>
+    </key>
+    <key name="move-right" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;Right']</default>
+      <summary>Move Window Right</summary>
+    </key>
+    <key name="move-up" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;Up']</default>
+      <summary>Move Window Up</summary>
+    </key>
+    <key name="move-down" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;Down']</default>
+      <summary>Move Window Down</summary>
+    </key>
+    <key name="move-to-next-display" type="as">
+      <default>['&lt;Control&gt;&lt;Alt&gt;&lt;Super&gt;Right']</default>
+      <summary>Move Window to Next Display</summary>
+    </key>
+    <key name="move-to-previous-display" type="as">
+      <default>['&lt;Control&gt;&lt;Alt&gt;&lt;Super&gt;Left']</default>
+      <summary>Move Window to Previous Display</summary>
+    </key>
+
+    <key name="expand-left" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;&lt;Shift&gt;Left']</default>
+      <summary>Expand Span Left</summary>
+    </key>
+    <key name="expand-right" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;&lt;Shift&gt;Right']</default>
+      <summary>Expand Span Right</summary>
+    </key>
+    <key name="expand-up" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;&lt;Shift&gt;Up']</default>
+      <summary>Expand Span Up</summary>
+    </key>
+    <key name="expand-down" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;&lt;Shift&gt;Down']</default>
+      <summary>Expand Span Down</summary>
+    </key>
+
+    <key name="shrink-left" type="as">
+      <default>['&lt;Control&gt;&lt;Super&gt;Left']</default>
+      <summary>Shrink Span from Right</summary>
+    </key>
+    <key name="shrink-right" type="as">
+      <default>['&lt;Control&gt;&lt;Super&gt;Right']</default>
+      <summary>Shrink Span from Left</summary>
+    </key>
+    <key name="shrink-up" type="as">
+      <default>['&lt;Control&gt;&lt;Super&gt;Up']</default>
+      <summary>Shrink Span from Bottom</summary>
+    </key>
+    <key name="shrink-down" type="as">
+      <default>['&lt;Control&gt;&lt;Super&gt;Down']</default>
+      <summary>Shrink Span from Top</summary>
+    </key>
+
+    <key name="snap-full-grid" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;Return']</default>
+      <summary>Snap to Full Grid</summary>
+    </key>
+    <key name="undo-last-snap" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;z']</default>
+      <summary>Undo Last Snap</summary>
+    </key>
+    <key name="toggle-grid-editor" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;g']</default>
+      <summary>Open Grid Layout Editor</summary>
+    </key>
+    <key name="cycle-next-layout" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;bracketright']</default>
+      <summary>Cycle Next Grid Layout</summary>
+    </key>
+    <key name="toggle-lock-grid-layout" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;l']</default>
+      <summary>Toggle Lock Grid Layout</summary>
+    </key>
+  </schema>
+</schemalist>

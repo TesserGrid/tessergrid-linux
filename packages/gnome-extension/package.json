@@ -1,0 +1,17 @@
+{
+  "name": "@tessergrid/gnome-extension",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "TesserGrid GNOME Shell extension (Wayland & X11) powered by @tessergrid/grid-core.",
+  "license": "GPL-3.0-only",
+  "dependencies": {
+    "@tessergrid/grid-core": "workspace:*"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "node scripts/build.mjs",
+    "package": "node scripts/build.mjs --zip",
+    "test": "node -e \"console.log('gnome-extension bundle check via build & typecheck')\"",
+    "clean": "rm -rf dist *.zip"
+  }
+}

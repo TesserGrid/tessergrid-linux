@@ -1,0 +1,30 @@
+{
+  "name": "tessergrid-linux",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TesserGrid for Linux — customizable regular and dynamic mosaic window tiling for GNOME, KDE Plasma 6, and X11.",
+  "license": "GPL-3.0-only",
+  "packageManager": "pnpm@12.23.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TesserGrid/tessergrid-linux.git"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "clean": "pnpm -r clean",
+    "package:gnome": "pnpm --filter @tessergrid/gnome-extension package",
+    "package:kde": "pnpm --filter @tessergrid/kwin-script package",
+    "package:x11": "pnpm --filter @tessergrid/x11-daemon build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

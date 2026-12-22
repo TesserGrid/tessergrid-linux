@@ -1,0 +1,11 @@
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+*.zip
+*.kwinscript
+coverage/
+.DS_Store
+.env
+.env.*
+packages/gnome-extension/schemas/gschemas.compiled

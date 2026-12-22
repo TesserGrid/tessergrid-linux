@@ -1,0 +1,17 @@
+{
+  "name": "@tessergrid/kwin-script",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "TesserGrid KDE Plasma 6 KWin script (Wayland & X11) powered by @tessergrid/grid-core.",
+  "license": "GPL-3.0-only",
+  "dependencies": {
+    "@tessergrid/grid-core": "workspace:*"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "node scripts/build.mjs",
+    "package": "node scripts/build.mjs --kwinscript",
+    "test": "node -e \"console.log('kwin-script bundle check via build & typecheck')\"",
+    "clean": "rm -rf dist *.kwinscript"
+  }
+}
