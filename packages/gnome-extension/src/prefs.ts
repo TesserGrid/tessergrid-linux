@@ -154,7 +154,7 @@ export default class TesserGridPreferences extends ExtensionPreferences {
     for (const category of categories) {
       const group = new Adw.PreferencesGroup({
         title: SHORTCUT_CATEGORY_LABELS[category].replaceAll("&", "&amp;"),
-        description: "Use GTK accelerator syntax, e.g. &lt;Super&gt;&lt;Alt&gt;Left.",
+        description: "Use GTK accelerator syntax, e.g. &lt;Control&gt;&lt;Super&gt;Left.",
       });
       for (const action of ALL_SHORTCUT_ACTIONS) {
         const meta = SHORTCUT_ACTION_METADATA[action];

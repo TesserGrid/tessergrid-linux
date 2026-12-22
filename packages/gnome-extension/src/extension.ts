@@ -50,20 +50,34 @@ function modifiersFromMask(mask: number): ModifierState {
 }
 
 function isResizeGrabOp(op: number): boolean {
-  return (
-    op === Meta.GrabOp.RESIZING_NW ||
-    op === Meta.GrabOp.RESIZING_N ||
-    op === Meta.GrabOp.RESIZING_NE ||
-    op === Meta.GrabOp.RESIZING_E ||
-    op === Meta.GrabOp.RESIZING_SW ||
-    op === Meta.GrabOp.RESIZING_S ||
-    op === Meta.GrabOp.RESIZING_SE ||
-    op === Meta.GrabOp.RESIZING_W
-  );
+  // Mutter directional resize flags occupy bits 0xF000 (W=4096, E=8192, S=16384, N=32768),
+  // and KEYBOARD_RESIZING_UNKNOWN (Alt+F8 before an edge is picked) sets bit 0x200 (0x301).
+  return (op & 0xf200) !== 0;
 }
 
 function isMoveGrabOp(op: number): boolean {
-  return op === Meta.GrabOp.MOVING || op === Meta.GrabOp.KEYBOARD_MOVING;
+  if (op === Meta.GrabOp.NONE || isResizeGrabOp(op)) return false;
+  return (
+    op === Meta.GrabOp.MOVING ||
+    op === Meta.GrabOp.KEYBOARD_MOVING ||
+    (Meta.GrabOp.MOVING_UNCONSTRAINED !== undefined && op === Meta.GrabOp.MOVING_UNCONSTRAINED) ||
+    ((op & 1) !== 0 && (op & 0x200) === 0)
+  );
+}
+
+function unmaximizeWindow(win: Meta.MetaWindow): void {
+  const isMax =
+    typeof win.is_maximized === "function"
+      ? win.is_maximized()
+      : typeof win.get_maximized === "function"
+        ? win.get_maximized() !== 0
+        : Boolean(win.maximized_horizontally?.() || win.maximized_vertically?.());
+  if (!isMax) return;
+  if (win.unmaximize.length === 0) {
+    win.unmaximize();
+  } else {
+    win.unmaximize(Meta.MaximizeFlags.BOTH);
+  }
 }
 
 export default class TesserGridExtension extends Extension {
@@ -74,10 +88,13 @@ export default class TesserGridExtension extends Extension {
   private indicator: PanelMenu.Button | null = null;
 
   private readonly windowRefs = new Map<string, Meta.MetaWindow>();
+  private lastFocusedWindow: Meta.MetaWindow | null = null;
+  private focusWindowSignalID: number | null = null;
   private grabBeginSignalID: number | null = null;
   private grabEndSignalID: number | null = null;
   private settingsChangedSignalID: number | null = null;
   private dragPollTimerID: number | null = null;
+  private readonly settleTimerIDs = new Set<number>();
   private activeGrabMode: "move" | "resize" | null = null;
   private activeGrabWindow: Meta.MetaWindow | null = null;
   private isPersistingSelf = false;
@@ -95,19 +112,37 @@ export default class TesserGridExtension extends Extension {
     this.connectGrabSignals();
     this.installPanelIndicator();
 
+    const currentFocus = global.display.get_focus_window();
+    if (currentFocus) {
+      this.lastFocusedWindow = currentFocus;
+    }
+    this.focusWindowSignalID = global.display.connect("notify::focus-window", () => {
+      const focused = global.display.get_focus_window();
+      if (focused) {
+        this.lastFocusedWindow = focused;
+      }
+    });
+
     this.settingsChangedSignalID = this.settings.connect("changed::workspace-state", () => {
       if (this.isPersistingSelf || !this.controller) return;
       this.controller.replaceState(this.loadStateFromSettings(), false);
-      this.rebuildMenu();
     });
   }
 
   disable(): void {
     this.stopDragPoll();
+    for (const timerID of this.settleTimerIDs) {
+      GLib.Source.remove(timerID);
+    }
+    this.settleTimerIDs.clear();
 
     if (this.settingsChangedSignalID !== null && this.settings) {
       this.settings.disconnect(this.settingsChangedSignalID);
       this.settingsChangedSignalID = null;
+    }
+    if (this.focusWindowSignalID !== null) {
+      global.display.disconnect(this.focusWindowSignalID);
+      this.focusWindowSignalID = null;
     }
     if (this.grabBeginSignalID !== null) {
       global.display.disconnect(this.grabBeginSignalID);
@@ -130,6 +165,7 @@ export default class TesserGridExtension extends Extension {
     this.indicator = null;
 
     this.windowRefs.clear();
+    this.lastFocusedWindow = null;
     this.activeGrabWindow = null;
     this.activeGrabMode = null;
     this.controller = null;
@@ -144,7 +180,7 @@ export default class TesserGridExtension extends Extension {
       getActiveWorkspace: () => this.readActiveWorkspace(),
       getWorkspaces: () => this.readAllWorkspaces(),
       getFocusedWindow: () => {
-        const win = global.display.get_focus_window();
+        const win = global.display.get_focus_window() ?? this.lastFocusedWindow;
         return win ? this.toManagedWindow(win) : null;
       },
       getWindowFrame: (windowID) => {
@@ -156,16 +192,28 @@ export default class TesserGridExtension extends Extension {
       setWindowFrame: (windowID, frame) => {
         const win = this.windowRefs.get(windowID);
         if (!win) return false;
-        if (win.get_maximized() !== 0) {
-          win.unmaximize(Meta.MaximizeFlags.BOTH);
+        unmaximizeWindow(win);
+        const x = Math.round(frame.x);
+        const y = Math.round(frame.y);
+        const w = Math.max(1, Math.round(frame.width));
+        const h = Math.max(1, Math.round(frame.height));
+        win.move_resize_frame(true, x, y, w, h);
+        // Re-apply once on the next tick for post-drop/keyboard snaps so Mutter's
+        // grab-op-end commit never reverts a drop-snap (skip during active drag/resize polls).
+        if (!this.activeGrabWindow) {
+          const timerID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 25, () => {
+            this.settleTimerIDs.delete(timerID);
+            const current = this.windowRefs.get(windowID);
+            if (current && !this.activeGrabWindow) {
+              const cur = current.get_frame_rect();
+              if (Math.abs(cur.x - x) > 2 || Math.abs(cur.y - y) > 2) {
+                current.move_resize_frame(true, x, y, w, h);
+              }
+            }
+            return GLib.SOURCE_REMOVE;
+          });
+          this.settleTimerIDs.add(timerID);
         }
-        win.move_resize_frame(
-          true,
-          Math.round(frame.x),
-          Math.round(frame.y),
-          Math.max(1, Math.round(frame.width)),
-          Math.max(1, Math.round(frame.height)),
-        );
         return true;
       },
       persistState: (state) => this.persistStateToSettings(state),
@@ -282,16 +330,25 @@ export default class TesserGridExtension extends Extension {
 
         if (isMoveGrabOp(op)) {
           if (this.controller.beginMoveDrag(managed)) {
+            this.stopDragPoll();
             this.activeGrabMode = "move";
             this.activeGrabWindow = win;
-            this.startDragPoll();
+            const [px, py, modMask] = global.get_pointer();
+            this.controller.updateMoveDrag({ x: px, y: py }, modifiersFromMask(modMask));
+            this.startDragPollTimer();
           }
         } else if (isResizeGrabOp(op)) {
-          const [, , modMask] = global.get_pointer();
-          if (this.controller.beginResizeDrag(managed, modifiersFromMask(modMask))) {
+          // Keyboard resize (Alt+F8) arrives while Alt is still pressed; ignore the trigger
+          // modifier on begin so Alt+F8 linked resizing works with default Shift/Alt settings.
+          const isKeyboardResize = (op & 0x100) !== 0;
+          const initialMods: ModifierState = isKeyboardResize
+            ? { shift: false, control: false, alt: false, super: false }
+            : modifiersFromMask(global.get_pointer()[2]);
+          if (this.controller.beginResizeDrag(managed, initialMods)) {
+            this.stopDragPoll();
             this.activeGrabMode = "resize";
             this.activeGrabWindow = win;
-            this.startDragPoll();
+            this.startDragPollTimer();
           }
         }
       },
@@ -316,8 +373,11 @@ export default class TesserGridExtension extends Extension {
     });
   }
 
-  private startDragPoll(): void {
-    this.stopDragPoll();
+  private startDragPollTimer(): void {
+    if (this.dragPollTimerID !== null) {
+      GLib.Source.remove(this.dragPollTimerID);
+      this.dragPollTimerID = null;
+    }
     this.dragPollTimerID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
       if (!this.controller || !this.activeGrabMode || !this.activeGrabWindow) {
         this.dragPollTimerID = null;
@@ -373,7 +433,11 @@ export default class TesserGridExtension extends Extension {
       style_class: "system-status-icon",
     });
     indicator.add_child(icon);
-    indicator.menu.connect("open-state-changed", () => this.rebuildMenu());
+    indicator.menu.connect("open-state-changed", (_menu?: unknown, isOpen?: unknown) => {
+      if (isOpen) {
+        this.rebuildMenu();
+      }
+    });
     Main.panel.addToStatusArea(this.metadata.uuid, indicator);
     this.indicator = indicator;
     this.rebuildMenu();
@@ -581,7 +645,6 @@ export default class TesserGridExtension extends Extension {
         ...this.controller.state,
         settings: { ...this.controller.state.settings, lockGridLayout: checked },
       });
-      this.rebuildMenu();
     });
     menu.addMenuItem(lockToggle);
 

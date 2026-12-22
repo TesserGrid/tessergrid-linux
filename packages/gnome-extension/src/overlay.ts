@@ -110,7 +110,7 @@ export class GnomeOverlayController {
       reactive: false,
     });
     const parts: string[] = [];
-    if (overlay.isGridLocked) parts.push("🔒");
+    if (overlay.isGridLocked) parts.push("Locked");
     if (overlay.workspaceName) parts.push(overlay.workspaceName);
     parts.push(overlay.layout.name);
     parts.push(overlayHintText(overlay));
@@ -119,6 +119,10 @@ export class GnomeOverlayController {
       new St.Label({
         style_class: "tessergrid-hud-text",
         text: parts.join("  •  "),
+        x_expand: true,
+        y_expand: true,
+        x_align: Clutter.ActorAlign.CENTER,
+        y_align: Clutter.ActorAlign.CENTER,
       }),
     );
 

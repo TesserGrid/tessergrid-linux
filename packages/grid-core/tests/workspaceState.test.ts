@@ -197,12 +197,13 @@ describe("WorkspaceState, Persistence & Cross-Platform macOS Parity", () => {
     for (const action of ALL_SHORTCUT_ACTIONS) {
       expect(defaults[action]).toBeDefined();
     }
-    expect(toGtkAccelerator(defaults.moveLeft)).toBe("<Alt><Super>Left");
-    expect(toKdeShortcut(defaults.moveLeft)).toBe("Alt+Meta+Left");
-    expect(formatShortcutDisplay(defaults.moveLeft)).toBe("Alt+Super+←");
-    expect(parseGtkAccelerator("<Control><Alt><Super>Right")).toEqual(
+    expect(toGtkAccelerator(defaults.moveLeft)).toBe("<Control><Super>Left");
+    expect(toKdeShortcut(defaults.moveLeft)).toBe("Ctrl+Meta+Left");
+    expect(formatShortcutDisplay(defaults.moveLeft)).toBe("Ctrl+Super+←");
+    expect(parseGtkAccelerator("<Alt><Super>Page_Down")).toEqual(
       defaults.moveToNextDisplay,
     );
+    expect(toKdeShortcut(defaults.moveToNextDisplay)).toBe("Alt+Meta+PgDown");
 
     const legacy = decodeAppSettings({
       dragTrigger: "command",

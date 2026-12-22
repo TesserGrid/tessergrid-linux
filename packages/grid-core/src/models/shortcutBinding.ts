@@ -205,6 +205,10 @@ function kdeKeyName(key: string): string {
       return "Return";
     case "space":
       return "Space";
+    case "Page_Up":
+      return "PgUp";
+    case "Page_Down":
+      return "PgDown";
     default:
       return key.length === 1 ? key.toUpperCase() : key;
   }
@@ -228,6 +232,10 @@ function displayKeyLabel(key: string): string {
       return "[";
     case "space":
       return "Space";
+    case "Page_Up":
+      return "PgUp";
+    case "Page_Down":
+      return "PgDn";
     case "Escape":
       return "Esc";
     case "BackSpace":
@@ -238,60 +246,61 @@ function displayKeyLabel(key: string): string {
 }
 
 /**
- * Non-conflicting default Linux shortcuts:
- * - `Super+Alt+Arrows`: Move window
- * - `Ctrl+Alt+Super+Left/Right`: Move window across displays
- * - `Super+Alt+Shift+Arrows`: Expand span
- * - `Ctrl+Super+Arrows`: Shrink span
+ * Non-conflicting default Linux shortcuts (avoids GNOME's built-in Super+Alt+Arrows
+ * workspace/overview bindings and KDE's Meta+Arrows tiling bindings):
+ * - `Ctrl+Super+Arrows`: Move window
+ * - `Ctrl+Super+Shift+Arrows`: Expand span
+ * - `Ctrl+Alt+Super+Arrows`: Shrink span
+ * - `Super+Alt+PgDn / PgUp`: Move window to next / previous display
  * - `Super+Alt+Enter / Z / G / ] / L`: Full Grid, Undo, Grid Editor, Cycle Layout, Lock Grid
  */
 export function defaultLinuxShortcuts(): Record<ShortcutAction, ShortcutBinding> {
   return {
-    moveLeft: { key: "Left", modifiers: createShortcutModifiers({ super: true, alt: true }) },
-    moveRight: { key: "Right", modifiers: createShortcutModifiers({ super: true, alt: true }) },
-    moveUp: { key: "Up", modifiers: createShortcutModifiers({ super: true, alt: true }) },
-    moveDown: { key: "Down", modifiers: createShortcutModifiers({ super: true, alt: true }) },
+    moveLeft: { key: "Left", modifiers: createShortcutModifiers({ control: true, super: true }) },
+    moveRight: { key: "Right", modifiers: createShortcutModifiers({ control: true, super: true }) },
+    moveUp: { key: "Up", modifiers: createShortcutModifiers({ control: true, super: true }) },
+    moveDown: { key: "Down", modifiers: createShortcutModifiers({ control: true, super: true }) },
     moveToNextDisplay: {
-      key: "Right",
-      modifiers: createShortcutModifiers({ control: true, alt: true, super: true }),
+      key: "Page_Down",
+      modifiers: createShortcutModifiers({ super: true, alt: true }),
     },
     moveToPreviousDisplay: {
-      key: "Left",
-      modifiers: createShortcutModifiers({ control: true, alt: true, super: true }),
+      key: "Page_Up",
+      modifiers: createShortcutModifiers({ super: true, alt: true }),
     },
 
     expandLeft: {
       key: "Left",
-      modifiers: createShortcutModifiers({ super: true, alt: true, shift: true }),
+      modifiers: createShortcutModifiers({ control: true, shift: true, super: true }),
     },
     expandRight: {
       key: "Right",
-      modifiers: createShortcutModifiers({ super: true, alt: true, shift: true }),
+      modifiers: createShortcutModifiers({ control: true, shift: true, super: true }),
     },
     expandUp: {
       key: "Up",
-      modifiers: createShortcutModifiers({ super: true, alt: true, shift: true }),
+      modifiers: createShortcutModifiers({ control: true, shift: true, super: true }),
     },
     expandDown: {
       key: "Down",
-      modifiers: createShortcutModifiers({ super: true, alt: true, shift: true }),
+      modifiers: createShortcutModifiers({ control: true, shift: true, super: true }),
     },
 
     shrinkLeft: {
       key: "Left",
-      modifiers: createShortcutModifiers({ control: true, super: true }),
+      modifiers: createShortcutModifiers({ control: true, alt: true, super: true }),
     },
     shrinkRight: {
       key: "Right",
-      modifiers: createShortcutModifiers({ control: true, super: true }),
+      modifiers: createShortcutModifiers({ control: true, alt: true, super: true }),
     },
     shrinkUp: {
       key: "Up",
-      modifiers: createShortcutModifiers({ control: true, super: true }),
+      modifiers: createShortcutModifiers({ control: true, alt: true, super: true }),
     },
     shrinkDown: {
       key: "Down",
-      modifiers: createShortcutModifiers({ control: true, super: true }),
+      modifiers: createShortcutModifiers({ control: true, alt: true, super: true }),
     },
 
     snapFullGrid: {

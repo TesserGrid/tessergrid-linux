@@ -70,8 +70,11 @@ declare module "gi://Meta" {
       get_window_type(): number;
       allows_move(): boolean;
       allows_resize(): boolean;
-      get_maximized(): number;
-      unmaximize(flags: number): void;
+      get_maximized?(): number;
+      is_maximized?(): boolean;
+      maximized_horizontally?(): boolean;
+      maximized_vertically?(): boolean;
+      unmaximize(flags?: number): void;
       move_resize_frame(userOp: boolean, x: number, y: number, w: number, h: number): void;
       connect(signal: string, cb: (...args: unknown[]) => void): number;
       disconnect(id: number): void;
@@ -82,6 +85,7 @@ declare module "gi://Meta" {
     export const GrabOp: {
       NONE: number;
       MOVING: number;
+      MOVING_UNCONSTRAINED?: number;
       RESIZING_NW: number;
       RESIZING_N: number;
       RESIZING_NE: number;

@@ -7,7 +7,7 @@ Customizable regular (`Row × Column`) and dynamic mosaic (split-tree / bento) w
 TesserGrid for Linux is a TypeScript monorepo sharing a single zero-dependency core engine across three desktop targets:
 
 - **`packages/grid-core`** (`@tessergrid/grid-core`) — Pure ES2022 layout models (`GridLayout`, `SplitNode`, `CellSpan`, `SnapTarget`), geometry/frame math, divider auto-span & sweep hit-testing, linked window resize calculator, per-window undo history, `WorkspaceState` v2 persistence, and the platform-agnostic `TesserGridController`.
-- **`packages/gnome-extension`** (`@tessergrid/gnome-extension`) — Native **GNOME Shell 46–49+ extension** (Wayland & X11) with translucent Clutter/St drag-to-snap overlay, real-time linked window resizing, fullscreen modal interactive Grid Editor, top-bar menu, all 19 global shortcuts, and GTK4/Libadwaita Preferences window.
+- **`packages/gnome-extension`** (`@tessergrid/gnome-extension`) — Native **GNOME Shell 46–50+ extension** (Wayland & X11) with translucent Clutter/St drag-to-snap overlay, real-time linked window resizing, fullscreen modal interactive Grid Editor, top-bar menu, all 19 global shortcuts, and GTK4/Libadwaita Preferences window.
 - **`packages/kwin-script`** (`@tessergrid/kwin-script`) — Native **KDE Plasma 6 KWin Script** (Wayland & X11) bundling `@tessergrid/grid-core` into QML (`main.qml` + `config.qml`) with drag-to-snap overlay, linked window resizing, interactive Grid Editor, and KDE Shortcuts integration.
 - **`packages/x11-daemon`** (`@tessergrid/x11-daemon`) — Standalone **X11 EWMH/XRandR CLI & adapter** (`tessergrid-x11`) for XFCE, Cinnamon, MATE, Openbox, and other X11 window managers, with `_GTK_FRAME_EXTENTS` CSD shadow compensation and XDG config storage (`~/.config/tessergrid/state.json`).
 
@@ -41,7 +41,7 @@ pnpm package:kde
 
 ## Installing on Linux
 
-### GNOME (Wayland & X11, GNOME 46–49+)
+### GNOME (Wayland & X11, GNOME 46–50+)
 ```bash
 pnpm package:gnome
 gnome-extensions install --force packages/gnome-extension/tessergrid@tessergrid.github.io.shell-extension.zip
