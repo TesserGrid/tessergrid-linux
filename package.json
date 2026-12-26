@@ -11,7 +11,7 @@
   "scripts": {
     "build": "pnpm -r build",
     "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm --filter @tessergrid/grid-core build && pnpm -r typecheck",
     "clean": "pnpm -r clean",
     "package:gnome": "pnpm --filter @tessergrid/gnome-extension package",
     "package:kde": "pnpm --filter @tessergrid/kwin-script package",
