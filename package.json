@@ -15,7 +15,7 @@
     "clean": "pnpm -r clean",
     "package:gnome": "pnpm --filter @tessergrid/gnome-extension package",
     "package:kde": "pnpm --filter @tessergrid/kwin-script package",
-    "package:x11": "pnpm --filter @tessergrid/x11-daemon build"
+    "package:x11": "pnpm --filter @tessergrid/x11-daemon package"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

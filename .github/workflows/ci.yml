@@ -35,10 +35,11 @@ jobs:
       - name: Run unit tests
         run: pnpm test
 
-      - name: Package GNOME Shell extension & KDE Plasma 6 KWin script
+      - name: Package GNOME Shell extension, KDE Plasma 6 KWin script & X11 CLI
         run: |
           pnpm package:gnome
           pnpm package:kde
+          pnpm package:x11
 
       - name: Upload packaged Linux artifacts
         uses: actions/upload-artifact@v4
@@ -47,3 +48,4 @@ jobs:
           path: |
             packages/gnome-extension/*.shell-extension.zip
             packages/kwin-script/*.kwinscript
+            packages/x11-daemon/*.tar.gz

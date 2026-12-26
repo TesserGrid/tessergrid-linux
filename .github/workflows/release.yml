@@ -1,0 +1,222 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Package & Publish GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Derive version from tag
+        id: meta
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install Linux packaging tools (glib-compile-schemas, zip)
+        run: sudo apt-get update && sudo apt-get install -y libglib2.0-bin zip
+
+      - name: Stamp release version into desktop metadata
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const ver = process.env.VERSION;
+
+            const gnomeMetaPath = "packages/gnome-extension/metadata.json";
+            const gnomeMeta = JSON.parse(fs.readFileSync(gnomeMetaPath, "utf8"));
+            gnomeMeta["version-name"] = ver;
+            fs.writeFileSync(gnomeMetaPath, JSON.stringify(gnomeMeta, null, 2) + "\n");
+
+            const kdeMetaPath = "packages/kwin-script/metadata.json";
+            const kdeMeta = JSON.parse(fs.readFileSync(kdeMetaPath, "utf8"));
+            kdeMeta.KPlugin.Version = ver;
+            fs.writeFileSync(kdeMetaPath, JSON.stringify(kdeMeta, null, 2) + "\n");
+          '
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck all packages
+        run: pnpm typecheck
+
+      - name: Build all packages
+        run: pnpm build
+
+      - name: Run unit tests
+        run: pnpm test
+
+      - name: Package GNOME, KDE Plasma 6 & X11 release artifacts
+        id: package
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          pnpm package:gnome
+          pnpm package:kde
+          pnpm package:x11
+
+          OUT_DIR="/tmp/tessergrid-linux-release"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+
+          GNOME_NAME="TesserGrid-${VERSION}-gnome-extension.shell-extension.zip"
+          KDE_NAME="TesserGrid-${VERSION}-kwin6.kwinscript"
+          X11_NAME="TesserGrid-${VERSION}-x11-cli.tar.gz"
+
+          cp "packages/gnome-extension/tessergrid@tessergrid.github.io.shell-extension.zip" "${OUT_DIR}/${GNOME_NAME}"
+          cp "packages/kwin-script/tessergrid-kwin6.kwinscript" "${OUT_DIR}/${KDE_NAME}"
+          cp "packages/x11-daemon/tessergrid-x11.tar.gz" "${OUT_DIR}/${X11_NAME}"
+
+          (cd "$OUT_DIR" && sha256sum "$GNOME_NAME" "$KDE_NAME" "$X11_NAME" > SHA256SUMS.txt)
+          cat "${OUT_DIR}/SHA256SUMS.txt"
+
+          GNOME_SHA=$(sha256sum "${OUT_DIR}/${GNOME_NAME}" | awk '{print $1}')
+          KDE_SHA=$(sha256sum "${OUT_DIR}/${KDE_NAME}" | awk '{print $1}')
+          X11_SHA=$(sha256sum "${OUT_DIR}/${X11_NAME}" | awk '{print $1}')
+
+          format_size() {
+            local bytes
+            bytes=$(stat -c%s "$1")
+            awk -v b="$bytes" 'BEGIN {
+              if (b >= 1000000) printf "%.1f MB", b / 1000000;
+              else printf "%.0f KB", b / 1000;
+            }'
+          }
+
+          GNOME_SIZE=$(format_size "${OUT_DIR}/${GNOME_NAME}")
+          KDE_SIZE=$(format_size "${OUT_DIR}/${KDE_NAME}")
+          X11_SIZE=$(format_size "${OUT_DIR}/${X11_NAME}")
+
+          {
+            echo "out_dir=${OUT_DIR}"
+            echo "gnome_name=${GNOME_NAME}"
+            echo "kde_name=${KDE_NAME}"
+            echo "x11_name=${X11_NAME}"
+            echo "gnome_sha=${GNOME_SHA}"
+            echo "kde_sha=${KDE_SHA}"
+            echo "x11_sha=${X11_SHA}"
+            echo "gnome_size=${GNOME_SIZE}"
+            echo "kde_size=${KDE_SIZE}"
+            echo "x11_size=${X11_SIZE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          OUT_DIR: ${{ steps.package.outputs.out_dir }}
+          GNOME_NAME: ${{ steps.package.outputs.gnome_name }}
+          KDE_NAME: ${{ steps.package.outputs.kde_name }}
+          X11_NAME: ${{ steps.package.outputs.x11_name }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; uploading any missing assets."
+            gh release upload "${TAG}" \
+              "${OUT_DIR}/${GNOME_NAME}" \
+              "${OUT_DIR}/${KDE_NAME}" \
+              "${OUT_DIR}/${X11_NAME}" \
+              "${OUT_DIR}/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              "${OUT_DIR}/${GNOME_NAME}" \
+              "${OUT_DIR}/${KDE_NAME}" \
+              "${OUT_DIR}/${X11_NAME}" \
+              "${OUT_DIR}/SHA256SUMS.txt" \
+              --title "TesserGrid for Linux ${TAG}" \
+              --generate-notes
+          fi
+
+      - name: Update website static fallback (TesserGrid/tessergrid-website)
+        continue-on-error: true
+        env:
+          SYNC_TOKEN: ${{ secrets.WEBSITE_SYNC_TOKEN || secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          GNOME_NAME: ${{ steps.package.outputs.gnome_name }}
+          KDE_NAME: ${{ steps.package.outputs.kde_name }}
+          X11_NAME: ${{ steps.package.outputs.x11_name }}
+          GNOME_SHA: ${{ steps.package.outputs.gnome_sha }}
+          KDE_SHA: ${{ steps.package.outputs.kde_sha }}
+          X11_SHA: ${{ steps.package.outputs.x11_sha }}
+          GNOME_SIZE: ${{ steps.package.outputs.gnome_size }}
+          KDE_SIZE: ${{ steps.package.outputs.kde_size }}
+          X11_SIZE: ${{ steps.package.outputs.x11_size }}
+        run: |
+          if [ -z "$SYNC_TOKEN" ]; then
+            echo "::notice::Skipped TesserGrid/tessergrid-website sync because neither WEBSITE_SYNC_TOKEN nor HOMEBREW_TAP_TOKEN secret is set."
+            exit 0
+          fi
+
+          git clone "https://x-access-token:${SYNC_TOKEN}@github.com/TesserGrid/tessergrid-website.git" /tmp/tessergrid-website
+          cd /tmp/tessergrid-website
+
+          node -e '
+            const fs = require("node:fs");
+            const tag = process.env.TAG;
+            const ver = process.env.VERSION;
+            const gnomeName = process.env.GNOME_NAME;
+            const kdeName = process.env.KDE_NAME;
+            const x11Name = process.env.X11_NAME;
+
+            let html = fs.readFileSync("linux/index.html", "utf8");
+            html = html.replace(
+              /releases\/download\/v[^/]+\/TesserGrid-[^-]+-gnome-extension\.shell-extension\.zip/g,
+              `releases/download/${tag}/${gnomeName}`
+            );
+            html = html.replace(
+              /releases\/download\/v[^/]+\/TesserGrid-[^-]+-kwin6\.kwinscript/g,
+              `releases/download/${tag}/${kdeName}`
+            );
+            html = html.replace(
+              /releases\/download\/v[^/]+\/TesserGrid-[^-]+-x11-cli\.tar\.gz/g,
+              `releases/download/${tag}/${x11Name}`
+            );
+            html = html.replace(
+              /releases\/download\/v[^/]+\/SHA256SUMS\.txt/g,
+              `releases/download/${tag}/SHA256SUMS.txt`
+            );
+            html = html.replace(
+              /tessergrid-linux\/releases\/tag\/v[^"]+/g,
+              `tessergrid-linux/releases/tag/${tag}`
+            );
+            html = html.replace(/(data-linux-release-version>)v[^<]+(<\/span>)/g, `$1${tag}$2`);
+            html = html.replace(/(data-linux-gnome-size>)[^<]+(<\/span>)/g, `$1${process.env.GNOME_SIZE}$2`);
+            html = html.replace(/(data-linux-kde-size>)[^<]+(<\/span>)/g, `$1${process.env.KDE_SIZE}$2`);
+            html = html.replace(/(data-linux-x11-size>)[^<]+(<\/span>)/g, `$1${process.env.X11_SIZE}$2`);
+            html = html.replace(/(data-linux-gnome-sha256>)[a-f0-9]{64}(<\/code>)/gi, `$1${process.env.GNOME_SHA}$2`);
+            html = html.replace(/(data-linux-kde-sha256>)[a-f0-9]{64}(<\/code>)/gi, `$1${process.env.KDE_SHA}$2`);
+            html = html.replace(/(data-linux-x11-sha256>)[a-f0-9]{64}(<\/code>)/gi, `$1${process.env.X11_SHA}$2`);
+            html = html.replace(/"softwareVersion":\s*"[^"]+"/, `"softwareVersion": "${ver}"`);
+            fs.writeFileSync("linux/index.html", html);
+          '
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add linux/index.html
+          if ! git diff --cached --quiet; then
+            git commit -m "Update Linux static fallback release links to ${TAG}"
+            git push origin main
+          fi

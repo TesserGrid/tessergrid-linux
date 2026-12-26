@@ -13,7 +13,8 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -p tsconfig.json",
+    "package": "node scripts/build.mjs --tarball",
     "test": "vitest run",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist *.tar.gz"
   }
 }

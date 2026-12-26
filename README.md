@@ -37,12 +37,22 @@ pnpm package:gnome
 
 # Build installable KDE Plasma 6 .kwinscript archive
 pnpm package:kde
+
+# Build standalone zero-dependency X11 CLI tarball
+pnpm package:x11
 ```
 
 ## Installing on Linux
 
+Pre-built release packages (`.shell-extension.zip`, `.kwinscript`, `x11-cli.tar.gz`, and `SHA256SUMS.txt`) are published on [GitHub Releases](https://github.com/TesserGrid/tessergrid-linux/releases) on every `v*` tag, or you can package directly from source below.
+
 ### GNOME (Wayland & X11, GNOME 46–50+)
 ```bash
+# Install from a GitHub Release download:
+gnome-extensions install --force TesserGrid-0.1.0-gnome-extension.shell-extension.zip
+gnome-extensions enable tessergrid@tessergrid.github.io
+
+# Or package from source:
 pnpm package:gnome
 gnome-extensions install --force packages/gnome-extension/tessergrid@tessergrid.github.io.shell-extension.zip
 gnome-extensions enable tessergrid@tessergrid.github.io
@@ -51,22 +61,27 @@ gnome-extensions enable tessergrid@tessergrid.github.io
 
 ### KDE Plasma 6 (Wayland & X11)
 ```bash
+# Install from a GitHub Release download:
+kpackagetool6 --type=KWin/Script -i TesserGrid-0.1.0-kwin6.kwinscript
+
+# Or package from source:
 pnpm package:kde
 kpackagetool6 --type=KWin/Script -i packages/kwin-script/tessergrid-kwin6.kwinscript
 ```
 Enable **TesserGrid** in **System Settings → Window Management → KWin Scripts**.
 
 ### X11 Desktops (XFCE, Cinnamon, MATE, Openbox)
-Ensure `xrandr`, `xprop`, `wmctrl`, and `xdotool` are installed, then run or bind shortcuts to `tessergrid-x11`:
+Ensure `xrandr`, `xprop`, `wmctrl`, and `xdotool` are installed. Download and extract `TesserGrid-0.1.0-x11-cli.tar.gz` (zero runtime dependencies beyond Node.js 20+), or run from source:
 ```bash
-node packages/x11-daemon/dist/cli.js status
-node packages/x11-daemon/dist/cli.js list-layouts
-node packages/x11-daemon/dist/cli.js select-layout "Focus + Stack"
-node packages/x11-daemon/dist/cli.js move right
-node packages/x11-daemon/dist/cli.js expand down
-node packages/x11-daemon/dist/cli.js undo
-node packages/x11-daemon/dist/cli.js reset-options
-node packages/x11-daemon/dist/cli.js reset-grids
+tar -xzf TesserGrid-0.1.0-x11-cli.tar.gz
+./tessergrid-x11.mjs status
+./tessergrid-x11.mjs list-layouts
+./tessergrid-x11.mjs select-layout "Focus + Stack"
+./tessergrid-x11.mjs move right
+./tessergrid-x11.mjs expand down
+./tessergrid-x11.mjs undo
+./tessergrid-x11.mjs reset-options
+./tessergrid-x11.mjs reset-grids
 ```
 
 ## Testing on macOS with a Linux VM

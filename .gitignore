@@ -4,6 +4,7 @@ build/
 *.tsbuildinfo
 *.zip
 *.kwinscript
+*.tar.gz
 coverage/
 .DS_Store
 .env
