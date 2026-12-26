@@ -2,6 +2,18 @@
 
 All notable changes to **TesserGrid for Linux** will be documented in this file.
 
+## [0.1.1] - 2026-12-26
+
+### Fixed
+- **Cross-Monitor Sweep-Drag Target Reset**: Cleared `activeTarget` alongside `sweepAnchorTarget` in `TesserGridController.updateMoveDrag` when crossing to a different display during sweep-spanning.
+- **Max-Depth Split Tree Truncation**: Prevented empty leaf IDs from surviving `sanitizeSplitNode` when truncating deeply nested mosaic trees.
+- **UTF-8 Payload Size Guard**: Fixed 3-byte UTF-8 size check in `workspaceState.ts` so multibyte payloads exceeding 2 MB are reliably rejected.
+- **Zero-Sized Grid Clamping & Non-Finite Guards**: Fixed `expandCellSpan` on zero-sized grids and added `NaN`/`±Infinity` guards across `gridLayout.ts`, `splitNode.ts`, `appSettings.ts`, `controller.ts`, and `gridEditorSession.ts`.
+
+### Improved
+- **Expanded Automated Test Suite**: Grew Vitest coverage from 34 to **76 passing tests across 13 files** (covering edge cases, full 19-shortcut controller runtime, 50-step editor undo/redo/forking, cross-platform macOS/Windows JSON interop, X11 CLI, KWin engine, and seeded property invariants).
+- **CI & Release Tooling**: Upgraded GitHub Actions workflows to Node 24-compatible versions (`actions/checkout@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7`, `pnpm/action-setup@v6`).
+
 ## [0.1.0] - 2026-12-25
 
 ### Added
