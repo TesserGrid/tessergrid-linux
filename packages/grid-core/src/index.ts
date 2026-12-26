@@ -13,3 +13,4 @@ export * from "./geometry/zoneHitTester.js";
 export * from "./geometry/linkedResizeCalculator.js";
 export * from "./persistence/workspaceState.js";
 export * from "./runtime/controller.js";
+export * from "./runtime/gridEditorSession.js";

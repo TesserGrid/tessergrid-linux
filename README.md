@@ -6,19 +6,19 @@ Customizable regular (`Row × Column`) and dynamic mosaic (split-tree / bento) w
 
 TesserGrid for Linux is a TypeScript monorepo sharing a single zero-dependency core engine across three desktop targets:
 
-- **`packages/grid-core`** (`@tessergrid/grid-core`) — Pure ES2022 layout models (`GridLayout`, `SplitNode`, `CellSpan`, `SnapTarget`), geometry/frame math, divider auto-span & sweep hit-testing, linked window resize calculator, per-window undo history, `WorkspaceState` v2 persistence, and the platform-agnostic `TesserGridController`.
-- **`packages/gnome-extension`** (`@tessergrid/gnome-extension`) — Native **GNOME Shell 46–50+ extension** (Wayland & X11) with translucent Clutter/St drag-to-snap overlay, real-time linked window resizing, fullscreen modal interactive Grid Editor, top-bar menu, all 19 global shortcuts, and GTK4/Libadwaita Preferences window.
-- **`packages/kwin-script`** (`@tessergrid/kwin-script`) — Native **KDE Plasma 6 KWin Script** (Wayland & X11) bundling `@tessergrid/grid-core` into QML (`main.qml` + `config.qml`) with drag-to-snap overlay, linked window resizing, interactive Grid Editor, and KDE Shortcuts integration.
-- **`packages/x11-daemon`** (`@tessergrid/x11-daemon`) — Standalone **X11 EWMH/XRandR CLI & adapter** (`tessergrid-x11`) for XFCE, Cinnamon, MATE, Openbox, and other X11 window managers, with `_GTK_FRAME_EXTENTS` CSD shadow compensation and XDG config storage (`~/.config/tessergrid/state.json`).
+- **`packages/grid-core`** (`@tessergrid/grid-core`) — Pure ES2022 layout models (`GridLayout` with Default/Custom classification, `SplitNode`, `CellSpan`, `SnapTarget`), geometry/frame math, divider auto-span & sweep hit-testing, linked window resize calculator, per-window undo history, `WorkspaceState` v2 persistence, `GridEditorSession` (50-step Undo/Redo, Default→Custom forking & unsaved-edit guards), and the platform-agnostic `TesserGridController`.
+- **`packages/gnome-extension`** (`@tessergrid/gnome-extension`) — Native **GNOME Shell 46–50+ extension** (Wayland & X11) with translucent Clutter/St drag-to-snap overlay, real-time linked window resizing, fullscreen modal interactive Grid Editor (Undo/Redo, tooltips, Default/Custom presets, confirmations & Reset All Grids), top-bar menu, all 19 global shortcuts, and GTK4/Libadwaita Preferences window (with Reset Options, shortcut conflict detection, and per-preset spacing).
+- **`packages/kwin-script`** (`@tessergrid/kwin-script`) — Native **KDE Plasma 6 KWin Script** (Wayland & X11) bundling `@tessergrid/grid-core` into QML (`main.qml` + `config.qml`) with drag-to-snap overlay & HUD pill, custom Sweep-Span Key, linked window resizing, interactive Grid Editor (Undo/Redo, tooltips, Default/Custom presets & confirmations), Reset Options, and KDE Shortcuts integration.
+- **`packages/x11-daemon`** (`@tessergrid/x11-daemon`) — Standalone **X11 EWMH/XRandR CLI & adapter** (`tessergrid-x11`) for XFCE, Cinnamon, MATE, Openbox, and other X11 window managers, with `_GTK_FRAME_EXTENTS` CSD shadow compensation, Default/Custom layout listing, reset commands, and XDG config storage (`~/.config/tessergrid/state.json`).
 
 ## Features
 
-- **Regular & Dynamic Mosaic Grids**: Uniform/custom `Row × Column` grids and asymmetric split-tree presets (*2 × 4 Default*, *Focus + Stack*, *Ultrawide Bento*, *Dashboard 1 + 3*, *1 × 2 Halves*, *1 × 3 Thirds*, *2 × 3 Six-Up*).
-- **Drag-to-Snap Overlay & Sweep Spanning**: Hold a configurable trigger modifier (`Shift` by default on Linux) while dragging to preview tiles, auto-span across dividers/intersections, or hold the secondary sweep key (`Alt` / `Shift`) to span arbitrary multi-tile rectangles.
-- **Linked Window Resizing & Grid Lock**: Dragging an interior edge of a snapped window realigns adjacent snapped windows in real time; toggle **Lock Grid Layout** to freeze dividers outside the Grid Editor.
-- **Live Interactive Grid Editor**: Drag regular or mosaic dividers with `Shift` 5% snapping, split/merge mosaic tiles, equalize tracks, and tune window gaps & margins.
-- **Multi-Monitor & Per-Workspace Support**: Distinct grid presets per monitor and per virtual desktop/workspace, plus **Move Window to Next / Previous Display**.
-- **macOS ↔ Linux Layout Import/Export**: Uses the exact `LayoutsExportBundle` v1 JSON schema from `tessergrid-macos`.
+- **Regular & Dynamic Mosaic Grids with Default/Custom Grouping**: Uniform/custom `Row × Column` grids and asymmetric split-tree presets (*2 × 4 Default*, *Focus + Stack*, *Ultrawide Bento*, *Dashboard 1 + 3*, *1 × 2 Halves*, *1 × 3 Thirds*, *2 × 3 Six-Up*) grouped into **Default** and **Custom** sections. Editing and saving a built-in Default preset automatically forks a new Custom grid so factory defaults stay intact.
+- **Drag-to-Snap Overlay & Custom Sweep-Span Key**: Hold a configurable trigger modifier (`Shift` by default on Linux) while dragging to preview tiles, auto-span across dividers/intersections, or hold a customizable **Sweep-Span Key** (`Automatic`, `Alt`, `Shift`, `Control`, or `Super`) to span arbitrary multi-tile rectangles.
+- **Linked Window Resizing & Grid Lock**: Dragging an interior edge of a snapped window realigns adjacent snapped windows in real time; toggle **Lock Grid Layout** (`Super+Alt+L`) to freeze dividers outside the Grid Editor.
+- **Live Interactive Grid Editor**: Drag regular or mosaic dividers with `Shift` 5% snapping, split/merge mosaic tiles, equalize tracks, tune window gaps & screen margins, use 50-step **Undo (`Ctrl+Z`) / Redo (`Ctrl+Shift+Z`)**, hover tooltips, and confirmation prompts for unsaved edits, deletes, and **Reset All Grids**.
+- **Multi-Monitor & Per-Workspace Support**: Distinct grid presets per monitor and per virtual desktop/workspace (with isolated primary-monitor defaults and duplicate monitor name disambiguation), plus **Move Window to Next / Previous Display**.
+- **Settings Safety, Conflict Indicators & Backup**: Destructive confirmation prompts, **Reset Options…** (keeping custom grids) vs **Reset All Grids** (keeping preferences), GNOME shortcut conflict warnings, and 100% compatible **macOS ↔ Linux JSON Layout Import/Export** (`LayoutsExportBundle` v1).
 
 ## Development
 
@@ -60,9 +60,13 @@ Enable **TesserGrid** in **System Settings → Window Management → KWin Script
 Ensure `xrandr`, `xprop`, `wmctrl`, and `xdotool` are installed, then run or bind shortcuts to `tessergrid-x11`:
 ```bash
 node packages/x11-daemon/dist/cli.js status
+node packages/x11-daemon/dist/cli.js list-layouts
+node packages/x11-daemon/dist/cli.js select-layout "Focus + Stack"
 node packages/x11-daemon/dist/cli.js move right
 node packages/x11-daemon/dist/cli.js expand down
 node packages/x11-daemon/dist/cli.js undo
+node packages/x11-daemon/dist/cli.js reset-options
+node packages/x11-daemon/dist/cli.js reset-grids
 ```
 
 ## Testing on macOS with a Linux VM

@@ -195,6 +195,74 @@ export function shortcutBindingsEqual(
   );
 }
 
+/** Normalized canonical signature for comparing shortcuts regardless of modifier order or key casing. */
+export function canonicalShortcutKey(binding: ShortcutBinding): string {
+  const parts: string[] = [];
+  if (binding.modifiers.control) parts.push("ctrl");
+  if (binding.modifiers.alt) parts.push("alt");
+  if (binding.modifiers.shift) parts.push("shift");
+  if (binding.modifiers.super) parts.push("super");
+  parts.push(binding.key.trim().toLowerCase());
+  return parts.join("+");
+}
+
+export interface ExternalShortcutEntry {
+  readonly label: string;
+  readonly binding: ShortcutBinding;
+}
+
+/**
+ * Finds conflicting shortcut bindings across TesserGrid actions and optional external desktop bindings.
+ * Returns a map from each conflicting `ShortcutAction` to human-readable conflict descriptions.
+ */
+export function findShortcutConflicts(
+  bindings: Partial<Record<ShortcutAction, ShortcutBinding>>,
+  externalBindings: readonly ExternalShortcutEntry[] = [],
+): Map<ShortcutAction, string[]> {
+  const bySignature = new Map<string, ShortcutAction[]>();
+  for (const action of ALL_SHORTCUT_ACTIONS) {
+    const binding = bindings[action];
+    if (!binding) continue;
+    const sig = canonicalShortcutKey(binding);
+    const list = bySignature.get(sig) ?? [];
+    list.push(action);
+    bySignature.set(sig, list);
+  }
+
+  const externalBySignature = new Map<string, string[]>();
+  for (const ext of externalBindings) {
+    const sig = canonicalShortcutKey(ext.binding);
+    const list = externalBySignature.get(sig) ?? [];
+    list.push(ext.label);
+    externalBySignature.set(sig, list);
+  }
+
+  const conflicts = new Map<ShortcutAction, string[]>();
+  for (const action of ALL_SHORTCUT_ACTIONS) {
+    const binding = bindings[action];
+    if (!binding) continue;
+    const sig = canonicalShortcutKey(binding);
+    const reasons: string[] = [];
+
+    const peers = bySignature.get(sig) ?? [];
+    for (const peer of peers) {
+      if (peer !== action) {
+        reasons.push(`Duplicates "${SHORTCUT_ACTION_METADATA[peer].title}"`);
+      }
+    }
+
+    const externals = externalBySignature.get(sig) ?? [];
+    for (const label of externals) {
+      reasons.push(`Conflicts with ${label}`);
+    }
+
+    if (reasons.length > 0) {
+      conflicts.set(action, reasons);
+    }
+  }
+  return conflicts;
+}
+
 function kdeKeyName(key: string): string {
   switch (key) {
     case "bracketright":

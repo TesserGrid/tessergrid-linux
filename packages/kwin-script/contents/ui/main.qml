@@ -118,6 +118,7 @@ Item {
         engine.applyKConfigOverrides({
             enableDragToSnap: KWin.readConfig("enableDragToSnap", true),
             dragTrigger: String(KWin.readConfig("dragTrigger", "shift")),
+            sweepModifier: String(KWin.readConfig("sweepModifier", "automatic")),
             enableDividerAutoSpan: KWin.readConfig("enableDividerAutoSpan", true),
             dividerSpanThreshold: Number(KWin.readConfig("dividerSpanThreshold", 24)),
             enableLinkedWindowResizing: KWin.readConfig("enableLinkedWindowResizing", true),
@@ -170,7 +171,6 @@ Item {
 
         syncConfig()
 
-        // Attach to existing & future windows
         var existing = Workspace.windows || []
         for (var j = 0; j < existing.length; j++) {
             connectWindow(existing[j])
@@ -235,11 +235,14 @@ Item {
                 width: modelData.width
                 height: modelData.height
                 radius: 13
-                color: Qt.rgba(0.12, 0.14, 0.18, 0.56)
+                color: root.overlayModel && root.overlayModel.isFlashMode ? "transparent" : Qt.rgba(0.12, 0.14, 0.18, 0.56)
                 border.width: 1.5
-                border.color: Qt.rgba(0.24, 0.68, 0.91, 0.6)
+                border.color: root.overlayModel && root.overlayModel.isFlashMode
+                    ? Qt.rgba(0.24, 0.68, 0.91, 0.42)
+                    : Qt.rgba(0.24, 0.68, 0.91, 0.6)
 
                 Text {
+                    visible: !(root.overlayModel && root.overlayModel.isFlashMode)
                     anchors.centerIn: parent
                     text: String(modelData.displayIndex)
                     color: Qt.rgba(1, 1, 1, 0.88)
@@ -289,6 +292,41 @@ Item {
                 }
             }
         }
+
+        // Bottom HUD Pill (Lock badge + Workspace + Layout + Hint)
+        Rectangle {
+            visible: root.overlayModel !== null && !root.overlayModel.isFlashMode
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 18
+            width: Math.min(parent.width - 32, overlayHudLabel.implicitWidth + 32)
+            height: 34
+            radius: 17
+            color: root.overlayModel && root.overlayModel.isSweepSpanning
+                ? Qt.rgba(0.12, 0.19, 0.30, 0.92)
+                : Qt.rgba(0.08, 0.09, 0.12, 0.88)
+            border.width: 1
+            border.color: root.overlayModel && root.overlayModel.isSweepSpanning
+                ? Qt.rgba(0.38, 0.63, 0.92, 0.95)
+                : Qt.rgba(0.38, 0.63, 0.92, 0.55)
+
+            Text {
+                id: overlayHudLabel
+                anchors.centerIn: parent
+                color: Qt.rgba(1, 1, 1, 0.92)
+                font.pixelSize: 12
+                font.bold: true
+                text: {
+                    if (!root.overlayModel) return ""
+                    var parts = []
+                    if (root.overlayModel.isGridLocked) parts.push("Locked")
+                    if (root.overlayModel.workspaceName) parts.push(root.overlayModel.workspaceName)
+                    parts.push(root.overlayModel.layoutName)
+                    parts.push(root.overlayModel.hintText)
+                    return parts.join("  •  ")
+                }
+            }
+        }
     }
 
     // Toast Notification Window
@@ -329,7 +367,7 @@ Item {
         }
     }
 
-    // Interactive Grid Editor Window
+    // Interactive Grid Editor Window (full macOS v0.1.6 parity)
     QtWindow.Window {
         id: editorWindow
         visible: root.editorModel !== null
@@ -340,12 +378,108 @@ Item {
         width: root.editorModel ? root.editorModel.display.workArea.width : 1
         height: root.editorModel ? root.editorModel.display.workArea.height : 1
 
+        property string activeConfirmKind: "" // "" | "delete" | "resetAll"
+        property string activePopoverKind: "" // "" | "presets" | "newTemplate" | "displays" | "dividerMenu"
+        property var dividerMenuTarget: null // { axis, index, x, y }
+
+        onVisibleChanged: {
+            if (!visible) {
+                activeConfirmKind = ""
+                activePopoverKind = ""
+                dividerMenuTarget = null
+            }
+        }
+
         Item {
+            id: editorCanvas
             anchors.fill: parent
             focus: true
-            Keys.onEscapePressed: root.engine.editorClose()
-            Keys.onReturnPressed: root.engine.editorSaveAndClose()
 
+            Keys.onPressed: function(event) {
+                if (!root.engine) return
+                var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+                var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+                var alt = (event.modifiers & Qt.AltModifier) !== 0
+
+                if (event.key === Qt.Key_Escape) {
+                    if (nameField.activeFocus) {
+                        editorCanvas.forceActiveFocus()
+                        root.engine.editorEndContinuousEdit()
+                    } else if (editorWindow.activeConfirmKind !== "") {
+                        editorWindow.activeConfirmKind = ""
+                    } else if (root.editorModel && root.editorModel.pendingUnsaved) {
+                        root.engine.editorCancelPendingAction()
+                    } else if (editorWindow.activePopoverKind !== "") {
+                        editorWindow.activePopoverKind = ""
+                    } else {
+                        root.engine.editorRequestClose()
+                    }
+                    event.accepted = true
+                    return
+                }
+
+                if (editorWindow.activeConfirmKind !== "" || (root.editorModel && root.editorModel.pendingUnsaved)) {
+                    event.accepted = true
+                    return
+                }
+
+                if (nameField.activeFocus) {
+                    if (ctrl && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                        root.engine.editorEndContinuousEdit()
+                        root.engine.editorSaveAndClose()
+                        event.accepted = true
+                    }
+                    return
+                }
+
+                if (ctrl && event.key === Qt.Key_Z) {
+                    if (shift) root.engine.editorRedo()
+                    else root.engine.editorUndo()
+                    event.accepted = true
+                    return
+                }
+                if (ctrl && event.key === Qt.Key_Y) {
+                    root.engine.editorRedo()
+                    event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+                    root.engine.editorCycleFocusedDivider(shift || event.key === Qt.Key_Backtab ? -1 : 1)
+                    event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_Left) {
+                    root.engine.editorNudgeFocusedDivider("left", alt)
+                    event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_Right) {
+                    root.engine.editorNudgeFocusedDivider("right", alt)
+                    event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_Up) {
+                    root.engine.editorNudgeFocusedDivider("up", alt)
+                    event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_Down) {
+                    root.engine.editorNudgeFocusedDivider("down", alt)
+                    event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) {
+                    root.engine.editorRemoveFocusedDivider()
+                    event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    root.engine.editorSaveAndClose()
+                    event.accepted = true
+                }
+            }
+
+            // Tiles with Percentage Labels & Adjacent-Divider Highlighting
             Repeater {
                 model: root.editorModel ? root.editorModel.tiles : []
                 delegate: Rectangle {
@@ -354,36 +488,77 @@ Item {
                     width: modelData.rect.width
                     height: modelData.rect.height
                     radius: 12
-                    color: Qt.rgba(0.11, 0.13, 0.18, 0.64)
-                    border.width: 1.5
-                    border.color: Qt.rgba(0.38, 0.63, 0.92, 0.72)
+                    color: modelData.isAdjacent ? Qt.rgba(0.21, 0.52, 0.89, 0.34) : Qt.rgba(0.11, 0.13, 0.18, 0.64)
+                    border.width: modelData.isAdjacent ? 2 : 1.5
+                    border.color: modelData.isAdjacent ? Qt.rgba(0.60, 0.76, 0.95, 0.98) : Qt.rgba(0.38, 0.63, 0.92, 0.72)
 
                     Column {
                         anchors.centerIn: parent
-                        spacing: 8
+                        spacing: 4
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            text: "#" + modelData.displayIndex + " (" + Math.round(modelData.rect.width) + "×" + Math.round(modelData.rect.height) + ")"
+                            text: modelData.title
                             color: "#ffffff"
-                            font.pixelSize: 15
+                            font.pixelSize: 14
                             font.bold: true
+                        }
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: modelData.widthPct + "% × " + modelData.heightPct + "%"
+                            color: "#99c1f1"
+                            font.pixelSize: 12
+                            font.bold: true
+                        }
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: Math.round(modelData.rect.width) + " × " + Math.round(modelData.rect.height) + " px"
+                            color: Qt.rgba(1, 1, 1, 0.72)
+                            font.pixelSize: 11
                         }
                         Row {
                             visible: root.editorModel && root.editorModel.isMosaic && modelData.leafID !== null
                             anchors.horizontalCenter: parent.horizontalCenter
                             spacing: 6
-                            Button { text: "Split |"; onClicked: root.engine.editorSplitTile(modelData.leafID, "column") }
-                            Button { text: "Split —"; onClicked: root.engine.editorSplitTile(modelData.leafID, "row") }
+                            Button {
+                                text: "Split |"
+                                onClicked: root.engine.editorSplitTile(modelData.leafID, "column")
+                                ToolTip.visible: hovered
+                                ToolTip.delay: 320
+                                ToolTip.text: "Split tile into left and right columns"
+                            }
+                            Button {
+                                text: "Split —"
+                                onClicked: root.engine.editorSplitTile(modelData.leafID, "row")
+                                ToolTip.visible: hovered
+                                ToolTip.delay: 320
+                                ToolTip.text: "Split tile into top and bottom rows"
+                            }
                             Button {
                                 visible: root.editorModel && root.editorModel.tiles.length > 1
                                 text: "Merge ×"
                                 onClicked: root.engine.editorRemoveTile(modelData.leafID)
+                                ToolTip.visible: hovered
+                                ToolTip.delay: 320
+                                ToolTip.text: "Remove tile and expand adjacent tile"
                             }
                         }
                     }
                 }
             }
 
+            // 5% Shift Snap Ruler Guides
+            Repeater {
+                model: root.editorModel ? root.editorModel.snapRulerTicks : []
+                delegate: Rectangle {
+                    x: modelData.x
+                    y: modelData.y
+                    width: modelData.width
+                    height: modelData.height
+                    color: modelData.isMajor ? Qt.rgba(0.60, 0.76, 0.95, 0.75) : Qt.rgba(0.38, 0.63, 0.92, 0.32)
+                }
+            }
+
+            // Draggable & Keyboard-Focusable Dividers (with Right-Click Context Actions)
             Repeater {
                 model: root.editorModel ? root.editorModel.dividers : []
                 delegate: Rectangle {
@@ -392,53 +567,621 @@ Item {
                     width: modelData.width
                     height: modelData.height
                     radius: 4
-                    color: dragArea.pressed || dragArea.containsMouse ? "#99c1f1" : Qt.rgba(0.38, 0.63, 0.92, 0.78)
+                    color: dragArea.pressed || dragArea.containsMouse || modelData.isDragging || modelData.isFocused
+                        ? "#99c1f1"
+                        : Qt.rgba(0.38, 0.63, 0.92, 0.78)
 
                     MouseArea {
                         id: dragArea
                         anchors.fill: parent
                         hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
                         cursorShape: modelData.axis === "column" ? Qt.SplitHCursor : Qt.SplitVCursor
+                        onPressed: function(mouse) {
+                            editorCanvas.forceActiveFocus()
+                            if (mouse.button === Qt.RightButton) {
+                                var pt = mapToItem(editorWindow.contentItem, mouse.x, mouse.y)
+                                editorWindow.dividerMenuTarget = {
+                                    kind: modelData.kind,
+                                    axis: modelData.axis,
+                                    index: modelData.index,
+                                    x: pt.x,
+                                    y: pt.y
+                                }
+                                editorWindow.activePopoverKind = "dividerMenu"
+                                return
+                            }
+                            editorWindow.activePopoverKind = ""
+                        }
                         onPositionChanged: function(mouse) {
-                            if (!pressed) return
+                            if (!(pressedButtons & Qt.LeftButton)) return
                             var globalPt = mapToItem(editorWindow.contentItem, mouse.x, mouse.y)
                             var snap = (mouse.modifiers & Qt.ShiftModifier) !== 0
                             root.engine.editorDragDivider(modelData, globalPt.x, globalPt.y, snap)
+                        }
+                        onReleased: function(mouse) {
+                            if (mouse.button === Qt.LeftButton) {
+                                root.engine.editorEndDividerDrag()
+                            }
                         }
                     }
                 }
             }
 
+            // Live Divider Drag Percentage Readout Pill
             Rectangle {
+                visible: root.editorModel && root.editorModel.activeReadout !== null
+                x: visible ? Math.max(16, Math.min(parent.width - width - 16, root.editorModel.activeReadout.x - width / 2)) : 0
+                y: visible ? Math.max(16, Math.min(parent.height - height - 16, root.editorModel.activeReadout.y)) : 0
+                width: readoutLabel.implicitWidth + 24
+                height: 30
+                radius: 15
+                color: Qt.rgba(0.06, 0.08, 0.11, 0.95)
+                border.width: 1.5
+                border.color: Qt.rgba(0.38, 0.63, 0.92, 0.92)
+                z: 20
+
+                Text {
+                    id: readoutLabel
+                    anchors.centerIn: parent
+                    color: "#ffffff"
+                    font.pixelSize: 12
+                    font.bold: true
+                    text: root.editorModel && root.editorModel.activeReadout ? root.editorModel.activeReadout.text : ""
+                }
+            }
+
+            // Floating 2-Row HUD Toolbar (Top or Bottom Anchor)
+            Rectangle {
+                id: hudBar
                 anchors.horizontalCenter: parent.horizontalCenter
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 20
-                width: Math.min(parent.width - 32, hudRow.implicitWidth + 28)
-                height: 50
-                radius: 14
-                color: Qt.rgba(0.08, 0.10, 0.13, 0.94)
+                y: root.editorModel && root.editorModel.hudAtTop ? 18 : Math.max(16, parent.height - height - 18)
+                width: Math.min(parent.width - 32, Math.max(hudRow1.implicitWidth, hudRow2.implicitWidth) + 32)
+                height: hudCol.implicitHeight + 20
+                radius: 16
+                color: Qt.rgba(0.08, 0.10, 0.13, 0.95)
                 border.width: 1
                 border.color: Qt.rgba(1, 1, 1, 0.18)
 
-                RowLayout {
-                    id: hudRow
+                ColumnLayout {
+                    id: hudCol
                     anchors.centerIn: parent
-                    spacing: 8
+                    spacing: 6
+
+                    RowLayout {
+                        id: hudRow1
+                        Layout.alignment: Qt.AlignHCenter
+                        spacing: 6
+
+                        Button {
+                            text: root.editorModel ? (root.editorModel.layout.name + " (" + root.editorModel.summaryLabel + ") ▾") : ""
+                            onClicked: editorWindow.activePopoverKind = editorWindow.activePopoverKind === "presets" ? "" : "presets"
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Switch between Default and Custom grid presets"
+                        }
+
+                        TextField {
+                            id: nameField
+                            Layout.preferredWidth: 150
+                            placeholderText: "Layout Name"
+                            text: root.editorModel ? root.editorModel.layout.name : ""
+                            onTextEdited: root.engine.editorSetName(text, true)
+                            onEditingFinished: {
+                                root.engine.editorEndContinuousEdit()
+                                editorCanvas.forceActiveFocus()
+                            }
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Rename the current grid layout"
+                        }
+
+                        Button {
+                            visible: root.editorModel && root.editorModel.displays.length > 1
+                            text: {
+                                if (!root.editorModel) return ""
+                                for (var i = 0; i < root.editorModel.displays.length; i++) {
+                                    if (root.editorModel.displays[i].id === root.editorModel.display.id) {
+                                        return root.editorModel.displays[i].label + " ▾"
+                                    }
+                                }
+                                return root.editorModel.display.name + " ▾"
+                            }
+                            onClicked: editorWindow.activePopoverKind = editorWindow.activePopoverKind === "displays" ? "" : "displays"
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Switch monitor being edited"
+                        }
+
+                        Button {
+                            text: "New ▾"
+                            onClicked: editorWindow.activePopoverKind = editorWindow.activePopoverKind === "newTemplate" ? "" : "newTemplate"
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Create a new Custom grid from a starter template"
+                        }
+
+                        Button {
+                            text: "Duplicate"
+                            onClicked: {
+                                editorWindow.activePopoverKind = ""
+                                root.engine.editorDuplicatePreset()
+                            }
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Duplicate the current grid as a new Custom grid"
+                        }
+
+                        Button {
+                            text: "Delete"
+                            enabled: root.editorModel && root.editorModel.canDeleteCurrentLayout
+                            onClicked: {
+                                editorWindow.activePopoverKind = ""
+                                editorWindow.activeConfirmKind = "delete"
+                            }
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: enabled ? "Delete the current grid layout" : "Cannot delete the last remaining grid"
+                        }
+
+                        Button {
+                            text: "Reset All"
+                            onClicked: {
+                                editorWindow.activePopoverKind = ""
+                                editorWindow.activeConfirmKind = "resetAll"
+                            }
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Restore all factory default grids and remove custom grids (keeps preferences)"
+                        }
+
+                        Button {
+                            text: "↶ Undo"
+                            enabled: root.editorModel && root.editorModel.canUndo
+                            onClicked: root.engine.editorUndo()
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: enabled ? "Undo last grid edit (Ctrl+Z)" : "Nothing to undo"
+                        }
+
+                        Button {
+                            text: "↷ Redo"
+                            enabled: root.editorModel && root.editorModel.canRedo
+                            onClicked: root.engine.editorRedo()
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: enabled ? "Redo undone edit (Ctrl+Shift+Z)" : "Nothing to redo"
+                        }
+
+                        Button {
+                            text: root.editorModel && root.editorModel.hudAtTop ? "↓ Bottom" : "↑ Top"
+                            onClicked: {
+                                editorWindow.activePopoverKind = ""
+                                root.engine.editorToggleHudPosition()
+                            }
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: root.editorModel && root.editorModel.hudAtTop
+                                ? "Move toolbar to bottom of screen"
+                                : "Move toolbar to top of screen"
+                        }
+
+                        Rectangle {
+                            visible: root.editorModel && root.editorModel.hasUnsavedChanges
+                            radius: 999
+                            color: Qt.rgba(0.96, 0.76, 0.07, 0.22)
+                            border.width: 1
+                            border.color: Qt.rgba(0.96, 0.76, 0.07, 0.65)
+                            implicitWidth: dirtyLbl.implicitWidth + 14
+                            implicitHeight: 22
+                            Text {
+                                id: dirtyLbl
+                                anchors.centerIn: parent
+                                text: root.editorModel && root.editorModel.willForkDefaultOnSave ? "Will save as Custom" : "Unsaved"
+                                color: "#f9f06b"
+                                font.pixelSize: 11
+                                font.bold: true
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        id: hudRow2
+                        Layout.alignment: Qt.AlignHCenter
+                        spacing: 6
+
+                        Button {
+                            visible: root.editorModel && !root.editorModel.isMosaic
+                            text: "+ Col"
+                            onClicked: root.engine.editorAddTrack("column")
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Add a column"
+                        }
+                        Button {
+                            visible: root.editorModel && !root.editorModel.isMosaic
+                            text: "− Col"
+                            onClicked: root.engine.editorRemoveTrack("column")
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Remove a column"
+                        }
+                        Button {
+                            visible: root.editorModel && !root.editorModel.isMosaic
+                            text: "+ Row"
+                            onClicked: root.engine.editorAddTrack("row")
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Add a row"
+                        }
+                        Button {
+                            visible: root.editorModel && !root.editorModel.isMosaic
+                            text: "− Row"
+                            onClicked: root.engine.editorRemoveTrack("row")
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Remove a row"
+                        }
+                        Button {
+                            visible: root.editorModel && !root.editorModel.isMosaic
+                            text: "Make Dynamic"
+                            onClicked: root.engine.editorConvertToMosaic()
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Convert this regular grid into a Dynamic Mosaic bento grid"
+                        }
+                        Button {
+                            text: "Equalize"
+                            onClicked: root.engine.editorEqualize()
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Reset tracks or mosaic splits to equal proportions"
+                        }
+                        Button {
+                            text: "Gap −"
+                            onClicked: root.engine.editorAdjustGap(-2)
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Decrease space between adjacent snapped windows"
+                        }
+                        Text {
+                            text: root.editorModel ? ("Gap " + Math.round(root.editorModel.layout.cellGap) + "px") : ""
+                            color: "#ffffff"
+                            font.pixelSize: 12
+                        }
+                        Button {
+                            text: "Gap +"
+                            onClicked: root.engine.editorAdjustGap(2)
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Increase space between adjacent snapped windows"
+                        }
+                        Button {
+                            text: "Margin −"
+                            onClicked: root.engine.editorAdjustMargin(-2)
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Decrease margin between the grid and screen edges"
+                        }
+                        Text {
+                            text: root.editorModel ? ("Margin " + Math.round(root.editorModel.layout.outerMargin) + "px") : ""
+                            color: "#ffffff"
+                            font.pixelSize: 12
+                        }
+                        Button {
+                            text: "Margin +"
+                            onClicked: root.engine.editorAdjustMargin(2)
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: "Increase margin between the grid and screen edges"
+                        }
+                        Button {
+                            text: "Cancel"
+                            onClicked: root.engine.editorRequestClose()
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: root.editorModel && root.editorModel.hasUnsavedChanges
+                                ? "Close editor (prompts to save or discard unsaved changes, Esc)"
+                                : "Close editor (Esc)"
+                        }
+                        Button {
+                            text: "Save & Apply"
+                            highlighted: true
+                            onClicked: root.engine.editorSaveAndClose()
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 320
+                            ToolTip.text: root.editorModel && root.editorModel.willForkDefaultOnSave
+                                ? "Save as a new Custom grid and apply (Enter)"
+                                : "Save changes and apply this grid (Enter)"
+                        }
+                    }
+
                     Text {
-                        text: root.editorModel ? (root.editorModel.layout.name + " (" + root.editorModel.summaryLabel + ")") : ""
-                        color: "#ffffff"
+                        Layout.alignment: Qt.AlignHCenter
+                        text: "Drag or Tab + Arrows (Alt = 1%, Del = remove) on dividers • Shift = 5% snap • Ctrl+Z undo • Ctrl+Shift+Z redo • Enter save"
+                        color: Qt.rgba(1, 1, 1, 0.62)
+                        font.pixelSize: 11
+                    }
+                }
+            }
+
+            // Popover Card (Default/Custom Preset Picker, New Template Picker, Display Switcher, Divider Context Menu)
+            Rectangle {
+                visible: editorWindow.activePopoverKind !== "" && root.editorModel !== null
+                x: {
+                    if (editorWindow.activePopoverKind === "dividerMenu" && editorWindow.dividerMenuTarget) {
+                        return Math.max(16, Math.min(parent.width - width - 16, editorWindow.dividerMenuTarget.x))
+                    }
+                    return Math.round((parent.width - width) / 2)
+                }
+                y: {
+                    if (editorWindow.activePopoverKind === "dividerMenu" && editorWindow.dividerMenuTarget) {
+                        return Math.max(16, Math.min(parent.height - height - 16, editorWindow.dividerMenuTarget.y))
+                    }
+                    if (root.editorModel && root.editorModel.hudAtTop) {
+                        return hudBar.y + hudBar.height + 10
+                    }
+                    return Math.max(24, hudBar.y - height - 10)
+                }
+                width: 320
+                height: popoverCol.implicitHeight + 16
+                radius: 12
+                color: Qt.rgba(0.08, 0.10, 0.14, 0.97)
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.2)
+                z: 30
+
+                ColumnLayout {
+                    id: popoverCol
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 4
+
+                    // Default & Custom Preset Picker
+                    Label {
+                        visible: editorWindow.activePopoverKind === "presets" && root.editorModel && root.editorModel.defaultLayouts.length > 0
+                        text: "DEFAULT"
+                        color: Qt.rgba(1, 1, 1, 0.55)
+                        font.pixelSize: 11
                         font.bold: true
                     }
-                    Button { visible: root.editorModel && !root.editorModel.isMosaic; text: "+ Col"; onClicked: root.engine.editorAddTrack("column") }
-                    Button { visible: root.editorModel && !root.editorModel.isMosaic; text: "− Col"; onClicked: root.engine.editorRemoveTrack("column") }
-                    Button { visible: root.editorModel && !root.editorModel.isMosaic; text: "+ Row"; onClicked: root.engine.editorAddTrack("row") }
-                    Button { visible: root.editorModel && !root.editorModel.isMosaic; text: "− Row"; onClicked: root.engine.editorRemoveTrack("row") }
-                    Button { visible: root.editorModel && !root.editorModel.isMosaic; text: "Mosaic"; onClicked: root.engine.editorConvertToMosaic() }
-                    Button { text: "Equalize"; onClicked: root.engine.editorEqualize() }
-                    Button { text: "Gap −"; onClicked: root.engine.editorAdjustGap(-2) }
-                    Button { text: "Gap +"; onClicked: root.engine.editorAdjustGap(2) }
-                    Button { text: "Cancel"; onClicked: root.engine.editorClose() }
-                    Button { text: "Save & Apply"; highlighted: true; onClicked: root.engine.editorSaveAndClose() }
+                    Repeater {
+                        model: editorWindow.activePopoverKind === "presets" && root.editorModel ? root.editorModel.defaultLayouts : []
+                        delegate: Button {
+                            Layout.fillWidth: true
+                            flat: true
+                            text: (root.editorModel && modelData.id === root.editorModel.layout.id ? "✓ " : "   ") + modelData.name + " (" + modelData.summaryLabel + ")"
+                            onClicked: {
+                                editorWindow.activePopoverKind = ""
+                                root.engine.editorSelectPreset(modelData.id)
+                            }
+                        }
+                    }
+
+                    Label {
+                        visible: editorWindow.activePopoverKind === "presets" && root.editorModel && root.editorModel.customLayouts.length > 0
+                        text: "CUSTOM"
+                        color: Qt.rgba(1, 1, 1, 0.55)
+                        font.pixelSize: 11
+                        font.bold: true
+                    }
+                    Repeater {
+                        model: editorWindow.activePopoverKind === "presets" && root.editorModel ? root.editorModel.customLayouts : []
+                        delegate: Button {
+                            Layout.fillWidth: true
+                            flat: true
+                            text: (root.editorModel && modelData.id === root.editorModel.layout.id ? "✓ " : "   ") + modelData.name + " (" + modelData.summaryLabel + ")"
+                            onClicked: {
+                                editorWindow.activePopoverKind = ""
+                                root.engine.editorSelectPreset(modelData.id)
+                            }
+                        }
+                    }
+
+                    // New Template Picker
+                    Label {
+                        visible: editorWindow.activePopoverKind === "newTemplate"
+                        text: "NEW GRID TEMPLATE"
+                        color: Qt.rgba(1, 1, 1, 0.55)
+                        font.pixelSize: 11
+                        font.bold: true
+                    }
+                    Repeater {
+                        model: editorWindow.activePopoverKind === "newTemplate" && root.editorModel ? root.editorModel.templates : []
+                        delegate: Button {
+                            Layout.fillWidth: true
+                            flat: true
+                            text: modelData.label
+                            onClicked: {
+                                editorWindow.activePopoverKind = ""
+                                root.engine.editorCreateNewPreset(modelData.id)
+                            }
+                        }
+                    }
+
+                    // Display Picker
+                    Label {
+                        visible: editorWindow.activePopoverKind === "displays"
+                        text: "MONITORS"
+                        color: Qt.rgba(1, 1, 1, 0.55)
+                        font.pixelSize: 11
+                        font.bold: true
+                    }
+                    Repeater {
+                        model: editorWindow.activePopoverKind === "displays" && root.editorModel ? root.editorModel.displays : []
+                        delegate: Button {
+                            Layout.fillWidth: true
+                            flat: true
+                            text: (root.editorModel && modelData.id === root.editorModel.display.id ? "✓ " : "   ") + modelData.label
+                            onClicked: {
+                                editorWindow.activePopoverKind = ""
+                                root.engine.editorSelectDisplay(modelData.id)
+                            }
+                        }
+                    }
+
+                    // Divider Right-Click Context Menu
+                    Label {
+                        visible: editorWindow.activePopoverKind === "dividerMenu" && editorWindow.dividerMenuTarget !== null
+                        text: editorWindow.dividerMenuTarget && editorWindow.dividerMenuTarget.kind === "regular"
+                            ? (editorWindow.dividerMenuTarget.axis === "column" ? "COLUMN DIVIDER" : "ROW DIVIDER")
+                            : "MOSAIC SPLIT"
+                        color: Qt.rgba(1, 1, 1, 0.55)
+                        font.pixelSize: 11
+                        font.bold: true
+                    }
+                    Button {
+                        visible: editorWindow.activePopoverKind === "dividerMenu" && editorWindow.dividerMenuTarget && editorWindow.dividerMenuTarget.kind === "regular"
+                        Layout.fillWidth: true
+                        flat: true
+                        text: editorWindow.dividerMenuTarget && editorWindow.dividerMenuTarget.axis === "column"
+                            ? "Remove Column Divider"
+                            : "Remove Row Divider"
+                        onClicked: {
+                            var t = editorWindow.dividerMenuTarget
+                            editorWindow.activePopoverKind = ""
+                            if (t) root.engine.editorRemoveDivider(t.axis, t.index)
+                        }
+                    }
+                    Button {
+                        visible: editorWindow.activePopoverKind === "dividerMenu" && editorWindow.dividerMenuTarget && editorWindow.dividerMenuTarget.kind === "regular"
+                        Layout.fillWidth: true
+                        flat: true
+                        text: editorWindow.dividerMenuTarget && editorWindow.dividerMenuTarget.axis === "column"
+                            ? "Equalize Columns"
+                            : "Equalize Rows"
+                        onClicked: {
+                            var t = editorWindow.dividerMenuTarget
+                            editorWindow.activePopoverKind = ""
+                            if (t) root.engine.editorEqualizeAxis(t.axis)
+                        }
+                    }
+                    Button {
+                        visible: editorWindow.activePopoverKind === "dividerMenu" && editorWindow.dividerMenuTarget && editorWindow.dividerMenuTarget.kind === "mosaic"
+                        Layout.fillWidth: true
+                        flat: true
+                        text: "Equalize All Splits"
+                        onClicked: {
+                            editorWindow.activePopoverKind = ""
+                            root.engine.editorEqualize()
+                        }
+                    }
+                }
+            }
+
+            // Modal Confirmation Overlay (Unsaved Changes, Delete, Reset All Grids)
+            Rectangle {
+                visible: editorWindow.activeConfirmKind !== "" || (root.editorModel && root.editorModel.pendingUnsaved !== null)
+                anchors.fill: parent
+                color: Qt.rgba(0.03, 0.04, 0.06, 0.65)
+                z: 50
+
+                MouseArea { anchors.fill: parent }
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width - 48, 460)
+                    height: modalCol.implicitHeight + 40
+                    radius: 16
+                    color: Qt.rgba(0.09, 0.11, 0.15, 0.98)
+                    border.width: 1
+                    border.color: Qt.rgba(1, 1, 1, 0.22)
+
+                    ColumnLayout {
+                        id: modalCol
+                        anchors.fill: parent
+                        anchors.margins: 20
+                        spacing: 12
+
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            color: "#ffffff"
+                            font.pixelSize: 15
+                            font.bold: true
+                            text: {
+                                if (root.editorModel && root.editorModel.pendingUnsaved) {
+                                    return root.editorModel.pendingUnsaved.title
+                                }
+                                if (editorWindow.activeConfirmKind === "delete") {
+                                    var name = root.editorModel ? root.editorModel.layout.name : ""
+                                    return name ? ("Delete “" + name + "”?") : "Delete Grid?"
+                                }
+                                if (editorWindow.activeConfirmKind === "resetAll") {
+                                    return "Reset All Grids to Defaults?"
+                                }
+                                return ""
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            color: Qt.rgba(1, 1, 1, 0.78)
+                            font.pixelSize: 12
+                            text: {
+                                if (root.editorModel && root.editorModel.pendingUnsaved) {
+                                    return root.editorModel.pendingUnsaved.message
+                                }
+                                if (editorWindow.activeConfirmKind === "delete") {
+                                    return "This grid layout will be permanently deleted. Monitors or workspaces using it will revert to the default grid."
+                                }
+                                if (editorWindow.activeConfirmKind === "resetAll") {
+                                    return "This will remove all custom grids, restore all default grids to their factory layouts, and reset monitor and workspace grid assignments. Your preferences will not be affected."
+                                }
+                                return ""
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.alignment: Qt.AlignRight
+                            spacing: 8
+
+                            Button {
+                                text: "Cancel"
+                                onClicked: {
+                                    if (root.editorModel && root.editorModel.pendingUnsaved) {
+                                        root.engine.editorCancelPendingAction()
+                                    } else {
+                                        editorWindow.activeConfirmKind = ""
+                                    }
+                                }
+                            }
+
+                            Button {
+                                visible: root.editorModel && root.editorModel.pendingUnsaved !== null
+                                text: root.editorModel && root.editorModel.pendingUnsaved ? root.editorModel.pendingUnsaved.discardButtonTitle : ""
+                                onClicked: root.engine.editorConfirmPendingAction(false)
+                            }
+
+                            Button {
+                                visible: root.editorModel && root.editorModel.pendingUnsaved !== null
+                                highlighted: true
+                                text: root.editorModel && root.editorModel.pendingUnsaved ? root.editorModel.pendingUnsaved.saveButtonTitle : ""
+                                onClicked: root.engine.editorConfirmPendingAction(true)
+                            }
+
+                            Button {
+                                visible: editorWindow.activeConfirmKind === "delete"
+                                highlighted: true
+                                text: "Delete"
+                                onClicked: {
+                                    editorWindow.activeConfirmKind = ""
+                                    root.engine.editorDeletePreset()
+                                }
+                            }
+
+                            Button {
+                                visible: editorWindow.activeConfirmKind === "resetAll"
+                                highlighted: true
+                                text: "Reset All Grids"
+                                onClicked: {
+                                    editorWindow.activeConfirmKind = ""
+                                    root.engine.editorResetAllLayouts()
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

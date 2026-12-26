@@ -19,9 +19,12 @@ import {
   defaultTwoByFourLayout,
   deleteLayout,
   exportLayoutsJson,
+  findShortcutConflicts,
   focusAndStack,
   formatShortcutDisplay,
   getColumnCount,
+  getCustomLayouts,
+  getDefaultLayouts,
   getRowCount,
   hasWorkspaceAssignment,
   importLayoutsJson,
@@ -30,7 +33,10 @@ import {
   parseSemanticVersion,
   parseWorkspaceStateJson,
   pruneWorkspaceAssignments,
+  resetLayoutsToDefaults,
+  resetSettingsToDefaults,
   resolveLayoutForWorkspace,
+  starterPresets,
   toGtkAccelerator,
   toKdeShortcut,
   ultrawideBento,
@@ -240,5 +246,99 @@ describe("WorkspaceState, Persistence & Cross-Platform macOS Parity", () => {
     expect(compareSemanticVersions(v2, v3)).toBe(-1);
     expect(parseSemanticVersion("")).toBeNull();
     expect(parseSemanticVersion("1.2.3.4")).toBeNull();
+  });
+
+  it("tracks isDefault for starter vs custom layouts and migrates legacy JSON", () => {
+    const starters = starterPresets();
+    expect(starters.every((l) => l.isDefault)).toBe(true);
+    expect(getDefaultLayouts(starters)).toHaveLength(starters.length);
+    expect(getCustomLayouts(starters)).toHaveLength(0);
+
+    const customRegular = createUniformLayout({ name: "My 3x3", rows: 3, columns: 3 });
+    const customMosaic = createMosaicLayout({ name: "Focus + Stack", root: focusAndStack() });
+    expect(customRegular.isDefault).toBe(false);
+    expect(customMosaic.isDefault).toBe(false);
+
+    // Explicit isDefault: false is preserved even when name matches a starter preset
+    const reimportedCustom = importLayoutsJson(exportLayoutsJson([customMosaic]));
+    expect(reimportedCustom[0]!.isDefault).toBe(false);
+
+    // Legacy JSON without isDefault infers built-in starter presets by name
+    const legacyJson = JSON.stringify([
+      {
+        id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        name: "Focus + Stack",
+        columnDividers: [],
+        rowDividers: [],
+      },
+      {
+        id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        name: "Ultrawide Work",
+        columnDividers: [0.25, 0.75],
+        rowDividers: [],
+      },
+    ]);
+    const migrated = importLayoutsJson(legacyJson);
+    expect(migrated[0]!.isDefault).toBe(true);
+    expect(migrated[1]!.isDefault).toBe(false);
+  });
+
+  it("resets layouts and settings independently while preserving the other", () => {
+    let state = initialDefaultWorkspaceState();
+    state = {
+      ...state,
+      settings: {
+        ...state.settings,
+        dragTrigger: "alt",
+        sweepModifier: "control",
+        lockGridLayout: true,
+        excludedAppIdentifiers: ["firefox"],
+      },
+    };
+    const custom = createUniformLayout({ name: "Custom Studio", rows: 3, columns: 3 });
+    state = upsertLayout(state, custom);
+    state = assignLayout(state, custom.id, "DP-1")!;
+    state = assignLayout(state, custom.id, "DP-1", "WS-1")!;
+
+    // Reset layouts -> preserves settings
+    const afterGridReset = resetLayoutsToDefaults(state);
+    expect(afterGridReset.layouts).toHaveLength(starterPresets().length);
+    expect(afterGridReset.layouts.every((l) => l.isDefault)).toBe(true);
+    expect(afterGridReset.layouts.some((l) => l.id === custom.id)).toBe(false);
+    expect(Object.keys(afterGridReset.displayAssignments)).toHaveLength(0);
+    expect(Object.keys(afterGridReset.workspaceAssignments)).toHaveLength(0);
+    expect(afterGridReset.settings.dragTrigger).toBe("alt");
+    expect(afterGridReset.settings.sweepModifier).toBe("control");
+    expect(afterGridReset.settings.lockGridLayout).toBe(true);
+    expect(afterGridReset.settings.excludedAppIdentifiers).toEqual(["firefox"]);
+
+    // Reset settings -> preserves custom layouts and assignments
+    const afterOptionsReset = resetSettingsToDefaults(state);
+    expect(afterOptionsReset.layouts.some((l) => l.id === custom.id)).toBe(true);
+    expect(afterOptionsReset.displayAssignments["DP-1"]).toBe(custom.id);
+    expect(afterOptionsReset.workspaceAssignments["DP-1::WS-1"]).toBe(custom.id);
+    expect(afterOptionsReset.settings.dragTrigger).toBe("shift");
+    expect(afterOptionsReset.settings.sweepModifier).toBe("automatic");
+    expect(afterOptionsReset.settings.lockGridLayout).toBe(false);
+    expect(afterOptionsReset.settings.excludedAppIdentifiers).toEqual([]);
+  });
+
+  it("detects duplicate and external system shortcut conflicts", () => {
+    const defaults = defaultLinuxShortcuts();
+    const withDuplicate = {
+      ...defaults,
+      moveRight: defaults.moveLeft,
+    };
+    const external = [
+      {
+        label: "GNOME Window Manager (maximize)",
+        binding: defaults.snapFullGrid,
+      },
+    ];
+    const conflicts = findShortcutConflicts(withDuplicate, external);
+    expect(conflicts.has("moveLeft")).toBe(true);
+    expect(conflicts.has("moveRight")).toBe(true);
+    expect(conflicts.has("snapFullGrid")).toBe(true);
+    expect(conflicts.has("moveUp")).toBe(false);
   });
 });

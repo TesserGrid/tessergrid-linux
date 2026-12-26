@@ -40,6 +40,9 @@ declare module "gi://Gio" {
     }
     export const FileCreateFlags: { REPLACE_DESTINATION: number };
     export const File: { new_for_path(path: string): GioFile };
+    export const AppInfo: {
+      launch_default_for_uri(uri: string, context: null): boolean;
+    };
     export class FileIcon {
       constructor(opts: { file: GioFile });
     }
@@ -49,9 +52,19 @@ declare module "gi://Gio" {
       set_string(key: string, value: string): boolean;
       get_strv(key: string): string[];
       set_strv(key: string, value: string[]): boolean;
+      list_keys(): string[];
       connect(signal: string, cb: (...args: unknown[]) => void): number;
       disconnect(id: number): void;
     }
+    export interface GioSettingsSchema {
+      list_keys(): string[];
+      has_key(key: string): boolean;
+    }
+    export const SettingsSchemaSource: {
+      get_default(): {
+        lookup(schemaId: string, recursive: boolean): GioSettingsSchema | null;
+      } | null;
+    };
   }
   export default Gio;
 }
@@ -132,6 +145,18 @@ declare module "gi://Clutter" {
     export const KEY_Escape: number;
     export const KEY_Return: number;
     export const KEY_KP_Enter: number;
+    export const KEY_Tab: number;
+    export const KEY_ISO_Left_Tab: number;
+    export const KEY_Left: number;
+    export const KEY_Right: number;
+    export const KEY_Up: number;
+    export const KEY_Down: number;
+    export const KEY_Delete: number;
+    export const KEY_BackSpace: number;
+    export const KEY_z: number;
+    export const KEY_Z: number;
+    export const KEY_y: number;
+    export const KEY_Y: number;
   }
   export default Clutter;
 }
@@ -166,10 +191,13 @@ declare module "gi://St" {
       height: number;
       visible: boolean;
       opacity: number;
+      reactive: boolean;
       add_child(child: Widget): void;
       remove_all_children(): void;
       set_position(x: number, y: number): void;
       set_size(width: number, height: number): void;
+      get_transformed_position(): [number, number];
+      get_transformed_size(): [number, number];
       add_style_class_name(cls: string): void;
       remove_style_class_name(cls: string): void;
       connect(signal: string, cb: (...args: unknown[]) => unknown): number;
@@ -184,6 +212,17 @@ declare module "gi://St" {
     }
     export class Button extends Widget {
       label: string;
+    }
+    export class Entry extends Widget {
+      constructor(props?: WidgetProps & { hint_text?: string });
+      text: string;
+      clutter_text: {
+        connect(signal: string, cb: (...args: unknown[]) => unknown): number;
+        get_text(): string;
+        set_text(text: string): void;
+      };
+      grab_key_focus(): void;
+      has_key_focus(): boolean;
     }
     export class Icon extends Widget {}
   }
@@ -207,7 +246,16 @@ declare module "gi://Gtk" {
       });
     }
     export class Button {
-      constructor(opts?: { label?: string; valign?: number; css_classes?: string[] });
+      constructor(opts?: {
+        label?: string;
+        icon_name?: string;
+        tooltip_text?: string;
+        valign?: number;
+        css_classes?: string[];
+        sensitive?: boolean;
+      });
+      sensitive: boolean;
+      tooltip_text: string;
       connect(signal: string, cb: () => void): number;
       set_label(label: string): void;
     }
@@ -215,9 +263,47 @@ declare module "gi://Gtk" {
       constructor(opts?: { orientation?: number; spacing?: number });
       append(child: unknown): void;
     }
+    export interface CairoContext {
+      setSourceRGBA(r: number, g: number, b: number, a: number): void;
+      setLineWidth(width: number): void;
+      rectangle(x: number, y: number, width: number, height: number): void;
+      fill(): void;
+      stroke(): void;
+      fillPreserve(): void;
+      newSubPath(): void;
+      arc(xc: number, yc: number, radius: number, angle1: number, angle2: number): void;
+      closePath(): void;
+    }
+    export class DrawingArea {
+      constructor(opts?: { content_height?: number; hexpand?: boolean });
+      set_draw_func(
+        fn: (area: DrawingArea, cr: CairoContext, width: number, height: number) => void,
+      ): void;
+      queue_draw(): void;
+    }
     export class Image {
       static new_from_file(filename: string): Image;
+      static new_from_icon_name(iconName: string): Image;
       pixel_size: number;
+      visible: boolean;
+      tooltip_text: string;
+      add_css_class(cls: string): void;
+    }
+    export class AlertDialog {
+      constructor(opts?: {
+        message?: string;
+        detail?: string;
+        buttons?: string[];
+        cancel_button?: number;
+        default_button?: number;
+        modal?: boolean;
+      });
+      choose(
+        parent: unknown,
+        cancellable: null,
+        cb: (source: unknown, res: unknown) => void,
+      ): void;
+      choose_finish(res: unknown): number;
     }
     export class Entry {
       constructor(opts?: { placeholder_text?: string; hexpand?: boolean });
@@ -246,13 +332,17 @@ declare module "gi://Adw" {
       add(group: unknown): void;
     }
     export class PreferencesGroup {
-      constructor(opts: { title: string; description?: string });
+      constructor(opts?: { title?: string; description?: string; visible?: boolean });
+      visible: boolean;
       add(row: unknown): void;
       remove(row: unknown): void;
+      set_description(description: string): void;
     }
     export class SwitchRow {
-      constructor(opts: { title: string; subtitle?: string; active?: boolean });
+      constructor(opts: { title: string; subtitle?: string; active?: boolean; sensitive?: boolean });
       active: boolean;
+      sensitive: boolean;
+      subtitle: string;
       connect(signal: string, cb: () => void): number;
     }
     export class ComboRow {
@@ -263,18 +353,23 @@ declare module "gi://Adw" {
         selected?: number;
       });
       selected: number;
+      model: unknown;
+      add_suffix(widget: unknown): void;
       connect(signal: string, cb: () => void): number;
     }
     export class SpinRow {
-      constructor(opts: { title: string; subtitle?: string; adjustment: unknown });
+      constructor(opts: { title: string; subtitle?: string; adjustment: unknown; sensitive?: boolean });
       value: number;
+      sensitive: boolean;
       connect(signal: string, cb: () => void): number;
     }
     export class ActionRow {
       constructor(opts: { title: string; subtitle?: string });
+      visible: boolean;
       add_prefix(widget: unknown): void;
       add_suffix(widget: unknown): void;
       set_subtitle(text: string): void;
+      set_title(text: string): void;
     }
     export class EntryRow {
       constructor(opts: { title: string; text?: string });

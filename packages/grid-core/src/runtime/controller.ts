@@ -33,6 +33,8 @@ import {
   clampTargetToLayout,
   equalizeLayout,
   getColumnCount,
+  getCustomLayouts,
+  getDefaultLayouts,
   getFullGridTarget,
   getLayoutKind,
   getLayoutSummaryLabel,
@@ -50,6 +52,8 @@ import {
   assignLayout,
   clearWorkspaceAssignment,
   deleteLayout,
+  resetLayoutsToDefaults,
+  resetSettingsToDefaults,
   resolveLayoutForWorkspace,
   upsertLayout,
 } from "../persistence/workspaceState.js";
@@ -165,6 +169,17 @@ export function primaryDisplay(displays: readonly DisplayInfo[]): DisplayInfo | 
   return displays.find((d) => d.isPrimary) ?? displays[0] ?? null;
 }
 
+/** Returns `display.name`, appending a 1-based index when multiple connected displays share the same name. */
+export function disambiguatedDisplayName(
+  display: DisplayInfo,
+  displays: readonly DisplayInfo[],
+): string {
+  const matching = displays.filter((d) => d.name === display.name);
+  if (matching.length <= 1) return display.name;
+  const idx = matching.findIndex((d) => d.id === display.id);
+  return idx >= 0 ? `${display.name} (${idx + 1})` : display.name;
+}
+
 export function adjacentDisplay(
   displays: readonly DisplayInfo[],
   current: DisplayInfo,
@@ -253,6 +268,7 @@ export class TesserGridController {
   private readonly snappedWindows = new Map<string, SnappedWindowEntry>();
   private moveDrag: MoveDragSession | null = null;
   private resizeDrag: ResizeDragSession | null = null;
+  private _isGridEditorOpen = false;
 
   constructor(initialState: WorkspaceState, adapter: CompositorAdapter) {
     this._state = initialState;
@@ -261,6 +277,22 @@ export class TesserGridController {
 
   get state(): WorkspaceState {
     return this._state;
+  }
+
+  get defaultLayouts(): GridLayout[] {
+    return getDefaultLayouts(this._state.layouts);
+  }
+
+  get customLayouts(): GridLayout[] {
+    return getCustomLayouts(this._state.layouts);
+  }
+
+  get isGridEditorOpen(): boolean {
+    return this._isGridEditorOpen;
+  }
+
+  setGridEditorOpen(open: boolean): void {
+    this._isGridEditorOpen = open;
   }
 
   replaceState(nextState: WorkspaceState, persist = true): void {
@@ -495,7 +527,7 @@ export class TesserGridController {
   // MARK: - Layout & Settings Mutations
 
   cycleNextLayout(showFeedback = false): void {
-    if (this._state.layouts.length === 0) return;
+    if (this._isGridEditorOpen || this._state.layouts.length === 0) return;
     const targetDisplay = this.resolveActiveDisplay();
     if (!targetDisplay) return;
     const activeWorkspace = this.adapter.getActiveWorkspace(targetDisplay.id);
@@ -549,10 +581,9 @@ export class TesserGridController {
     const assigned = assignLayout(this._state, layoutID, resolvedDisplayID, spaceID);
     if (!assigned) return false;
 
-    this._state =
-      !spaceID && (targetDisplay?.isPrimary ?? true)
-        ? { ...assigned, defaultLayoutID: layoutID }
-        : assigned;
+    // Keep fallback `defaultLayoutID` isolated so changing the primary monitor's grid
+    // does not overwrite unassigned secondary monitors.
+    this._state = assigned;
     this.adapter.persistState(this._state);
 
     const updatedLayout = resolveLayoutForWorkspace(this._state, resolvedDisplayID, spaceID);
@@ -591,9 +622,6 @@ export class TesserGridController {
     let next = upsertLayout(this._state, layout);
     const assigned = assignLayout(next, layout.id, displayID, spaceID);
     if (assigned) next = assigned;
-    if (!spaceID && (targetDisplay?.isPrimary ?? false)) {
-      next = { ...next, defaultLayoutID: layout.id };
-    }
     this._state = next;
     this.adapter.persistState(this._state);
 
@@ -608,6 +636,41 @@ export class TesserGridController {
         );
       }
     }
+  }
+
+  /** Saves `layout` in place without altering monitor/workspace assignments. */
+  saveLayoutOnly(layout: GridLayout, displayID: string, spaceID: string | null): void {
+    const displays = this.adapter.getDisplays();
+    const targetDisplay = displays.find((d) => d.id === displayID) ?? null;
+    const previousLayout = resolveLayoutForWorkspace(this._state, displayID, spaceID);
+
+    this._state = upsertLayout(this._state, layout);
+    this.adapter.persistState(this._state);
+
+    if (targetDisplay && previousLayout.id === layout.id) {
+      const activeSpaceID = this.adapter.getActiveWorkspace(displayID)?.id ?? null;
+      if (!spaceID || spaceID === activeSpaceID) {
+        this.realignSnappedWindows(
+          targetDisplay,
+          spaceID ?? activeSpaceID,
+          previousLayout,
+          layout,
+        );
+      }
+    }
+  }
+
+  /** Resets all preferences back to factory defaults while keeping layouts and assignments. */
+  resetAllSettingsToDefaults(): void {
+    this._state = resetSettingsToDefaults(this._state);
+    this.adapter.persistState(this._state);
+  }
+
+  /** Resets all grid layouts and monitor/workspace assignments back to built-in starter presets, keeping settings. */
+  resetAllLayoutsToDefaults(): readonly GridLayout[] {
+    this._state = resetLayoutsToDefaults(this._state);
+    this.adapter.persistState(this._state);
+    return this._state.layouts;
   }
 
   removeLayout(layoutID: string): boolean {

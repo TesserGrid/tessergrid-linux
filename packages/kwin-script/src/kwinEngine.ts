@@ -1,11 +1,15 @@
 import {
+  ALL_NEW_LAYOUT_TEMPLATES,
   ALL_SHORTCUT_ACTIONS,
   type CompositorAdapter,
   type DisplayInfo,
+  GridEditorSession,
   type GridLayout,
   type ManagedWindowInfo,
   type ModifierState,
+  type NewLayoutTemplate,
   type OverlayState,
+  type PendingActionSummary,
   type Rect,
   type ResolvedTile,
   SHORTCUT_ACTION_METADATA,
@@ -15,31 +19,28 @@ import {
   type TrackAxis,
   type WorkspaceInfo,
   type WorkspaceState,
-  addTrack,
   cellSpanColumnCount,
   cellSpanRowCount,
-  convertLayoutToMosaic,
   defaultLinuxShortcuts,
+  disambiguatedDisplayName,
   dividerPositions,
-  equalizeLayout,
+  editorDividersEqual,
+  getColumnFractions,
   getLayoutSummaryLabel,
+  getRowFractions,
   initialDefaultWorkspaceState,
   isMosaicLayout,
   isSingleCellSpan,
   mosaicGeometry,
-  moveDivider,
-  moveMosaicDivider,
+  newLayoutTemplateDisplayName,
   normalizeDragTrigger,
-  normalizedFraction,
-  normalizedMosaicRatio,
+  normalizeSweepModifier,
   parseWorkspaceStateJson,
   rectForTarget,
-  removeMosaicTile,
-  removeTrack,
+  resolveLayoutForWorkspace,
   resolveTiles,
   serializeWorkspaceStateJson,
   snapTargetContainsTile,
-  splitMosaicTile,
   toKdeShortcut,
 } from "@tessergrid/grid-core";
 
@@ -71,6 +72,7 @@ export interface KWinOverlayViewModel {
   readonly workspaceName: string;
   readonly isSweepSpanning: boolean;
   readonly isGridLocked: boolean;
+  readonly isFlashMode: boolean;
   readonly tiles: KWinOverlayTileVM[];
   readonly activeZone: {
     readonly x: number;
@@ -81,6 +83,17 @@ export interface KWinOverlayViewModel {
     readonly sizeText: string;
   } | null;
   readonly hintText: string;
+}
+
+export interface KWinEditorTileVM {
+  readonly id: string;
+  readonly displayIndex: number;
+  readonly title: string;
+  readonly widthPct: number;
+  readonly heightPct: number;
+  readonly rect: Rect;
+  readonly leafID: string | null;
+  readonly isAdjacent: boolean;
 }
 
 export interface KWinEditorDividerVM {
@@ -94,16 +107,60 @@ export interface KWinEditorDividerVM {
   readonly height: number;
   readonly ratio: number;
   readonly bounds: Rect;
+  readonly isDragging: boolean;
+  readonly isFocused: boolean;
+  readonly firstPercent: number;
+  readonly secondPercent: number;
+}
+
+export interface KWinEditorSnapTickVM {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly isMajor: boolean;
+}
+
+export interface KWinEditorLayoutOption {
+  readonly id: string;
+  readonly name: string;
+  readonly summaryLabel: string;
+  readonly isDefault: boolean;
+}
+
+export interface KWinEditorDisplayOption {
+  readonly id: string;
+  readonly label: string;
+}
+
+export interface KWinEditorTemplateOption {
+  readonly id: NewLayoutTemplate;
+  readonly label: string;
 }
 
 export interface KWinEditorViewModel {
   readonly display: DisplayInfo;
+  readonly displays: KWinEditorDisplayOption[];
   readonly spaceID: string | null;
+  readonly workspaceLabel: string;
   readonly layout: GridLayout;
   readonly isMosaic: boolean;
   readonly summaryLabel: string;
-  readonly tiles: readonly ResolvedTile[];
+  readonly tiles: KWinEditorTileVM[];
   readonly dividers: KWinEditorDividerVM[];
+  readonly snapRulerTicks: KWinEditorSnapTickVM[];
+  readonly activeReadout: { readonly text: string; readonly x: number; readonly y: number } | null;
+  readonly hudAtTop: boolean;
+  readonly isShiftSnapActive: boolean;
+  readonly defaultLayouts: KWinEditorLayoutOption[];
+  readonly customLayouts: KWinEditorLayoutOption[];
+  readonly templates: KWinEditorTemplateOption[];
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly hasUnsavedChanges: boolean;
+  readonly willForkDefaultOnSave: boolean;
+  readonly canDeleteCurrentLayout: boolean;
+  readonly pendingUnsaved: PendingActionSummary | null;
 }
 
 export interface KWinShortcutSpec {
@@ -136,7 +193,10 @@ function formatTargetTitle(target: SnapTarget, tiles: readonly ResolvedTile[]): 
   return `Spanning ${target.leafIDs.length} Tiles`;
 }
 
-function buildOverlayViewModel(overlay: OverlayState): KWinOverlayViewModel {
+function buildOverlayViewModel(
+  overlay: OverlayState,
+  isFlashMode = false,
+): KWinOverlayViewModel {
   const local = {
     x: 0,
     y: 0,
@@ -154,6 +214,7 @@ function buildOverlayViewModel(overlay: OverlayState): KWinOverlayViewModel {
     workspaceName: overlay.workspaceName ?? "",
     isSweepSpanning: overlay.isSweepSpanning,
     isGridLocked: overlay.isGridLocked,
+    isFlashMode,
     tiles: tiles.map((tile) => ({
       id: tile.id,
       displayIndex: tile.displayIndex,
@@ -183,22 +244,58 @@ function buildOverlayViewModel(overlay: OverlayState): KWinOverlayViewModel {
 }
 
 function buildEditorViewModel(
-  display: DisplayInfo,
+  session: GridEditorSession,
   spaceID: string | null,
-  layout: GridLayout,
 ): KWinEditorViewModel {
+  const display = session.targetDisplay;
+  const layout = session.draftLayout;
   const local = {
     x: 0,
     y: 0,
     width: display.workArea.width,
     height: display.workArea.height,
   };
-  const { tiles, dividers: mosaicDivs } = mosaicGeometry(layout, local);
+  const { tiles: rawTiles, dividers: mosaicDivs } = mosaicGeometry(layout, local);
+  const colFractions = getColumnFractions(layout);
+  const rowFractions = getRowFractions(layout);
+  const usableW = Math.max(1, local.width - layout.outerMargin * 2);
+  const usableH = Math.max(1, local.height - layout.outerMargin * 2);
+
+  const tiles: KWinEditorTileVM[] = rawTiles.map((tile) => {
+    const isAdjacent = tile.leafID
+      ? session.isMosaicTileAdjacentToActiveDivider(tile.leafID)
+      : tile.cellSpan
+        ? session.isCellAdjacentToActiveDivider(tile.cellSpan.rowStart, tile.cellSpan.colStart)
+        : false;
+    return {
+      id: tile.id,
+      displayIndex: tile.displayIndex,
+      title: tile.cellSpan
+        ? `R${tile.cellSpan.rowStart + 1} · C${tile.cellSpan.colStart + 1}`
+        : `Tile ${tile.displayIndex}`,
+      widthPct: tile.cellSpan
+        ? Math.round((colFractions[tile.cellSpan.colStart] ?? 0) * 100)
+        : Math.round((tile.rect.width / usableW) * 100),
+      heightPct: tile.cellSpan
+        ? Math.round((rowFractions[tile.cellSpan.rowStart] ?? 0) * 100)
+        : Math.round((tile.rect.height / usableH) * 100),
+      rect: tile.rect,
+      leafID: tile.leafID,
+      isAdjacent,
+    };
+  });
+
   const dividers: KWinEditorDividerVM[] = [];
   const thickness = 10;
+  let activeReadout: { text: string; x: number; y: number } | null = null;
 
   if (!isMosaicLayout(layout)) {
     dividerPositions("column", layout, local).forEach((pos, idx) => {
+      const ref = { kind: "regular" as const, axis: "column" as const, index: idx };
+      const isDragging = editorDividersEqual(session.activeDivider, ref);
+      const isFocused = editorDividersEqual(session.focusedDivider, ref);
+      const firstPercent = Math.round((colFractions[idx] ?? 0) * 100);
+      const secondPercent = Math.round((colFractions[idx + 1] ?? 0) * 100);
       dividers.push({
         kind: "regular",
         id: `col-${idx}`,
@@ -210,9 +307,27 @@ function buildEditorViewModel(
         height: Math.max(1, local.height - 2 * layout.outerMargin),
         ratio: layout.columnDividers[idx] ?? 0.5,
         bounds: local,
+        isDragging,
+        isFocused,
+        firstPercent,
+        secondPercent,
       });
+      if (isDragging) {
+        activeReadout = {
+          text: session.isShiftSnapActive
+            ? `${firstPercent}% | ${secondPercent}%  ·  5% SNAP`
+            : `${firstPercent}% | ${secondPercent}%`,
+          x: Math.round(pos),
+          y: Math.round(local.height / 2 - 44),
+        };
+      }
     });
     dividerPositions("row", layout, local).forEach((pos, idx) => {
+      const ref = { kind: "regular" as const, axis: "row" as const, index: idx };
+      const isDragging = editorDividersEqual(session.activeDivider, ref);
+      const isFocused = editorDividersEqual(session.focusedDivider, ref);
+      const firstPercent = Math.round((rowFractions[idx] ?? 0) * 100);
+      const secondPercent = Math.round((rowFractions[idx + 1] ?? 0) * 100);
       dividers.push({
         kind: "regular",
         id: `row-${idx}`,
@@ -224,10 +339,26 @@ function buildEditorViewModel(
         height: thickness,
         ratio: layout.rowDividers[idx] ?? 0.5,
         bounds: local,
+        isDragging,
+        isFocused,
+        firstPercent,
+        secondPercent,
       });
+      if (isDragging) {
+        activeReadout = {
+          text: session.isShiftSnapActive
+            ? `${firstPercent}% / ${secondPercent}%  ·  5% SNAP`
+            : `${firstPercent}% / ${secondPercent}%`,
+          x: Math.round(local.width / 2),
+          y: Math.round(pos - 36),
+        };
+      }
     });
   } else {
     for (const d of mosaicDivs) {
+      const ref = { kind: "mosaic" as const, splitID: d.id };
+      const isDragging = editorDividersEqual(session.activeDivider, ref);
+      const isFocused = editorDividersEqual(session.focusedDivider, ref);
       dividers.push({
         kind: "mosaic",
         id: d.id,
@@ -239,18 +370,95 @@ function buildEditorViewModel(
         height: d.axis === "row" ? thickness : d.bounds.height,
         ratio: d.ratio,
         bounds: d.bounds,
+        isDragging,
+        isFocused,
+        firstPercent: d.firstPercent,
+        secondPercent: d.secondPercent,
       });
+      if (isDragging) {
+        const sep = d.axis === "column" ? "|" : "/";
+        activeReadout = {
+          text: session.isShiftSnapActive
+            ? `${d.firstPercent}% ${sep} ${d.secondPercent}%  ·  5% SNAP`
+            : `${d.firstPercent}% ${sep} ${d.secondPercent}%`,
+          x:
+            d.axis === "column"
+              ? Math.round(d.position)
+              : Math.round(d.bounds.x + d.bounds.width / 2),
+          y:
+            d.axis === "column"
+              ? Math.round(d.bounds.y + d.bounds.height / 2 - 44)
+              : Math.round(d.position - 36),
+        };
+      }
     }
   }
 
+  const snapRulerTicks: KWinEditorSnapTickVM[] = [];
+  if (session.activeDivider?.kind === "regular" && session.isShiftSnapActive) {
+    const axis = session.activeDivider.axis;
+    const margin = layout.outerMargin;
+    for (let step = 1; step < 20; step += 1) {
+      const frac = step * 0.05;
+      const isMajor = step % 5 === 0;
+      if (axis === "column") {
+        snapRulerTicks.push({
+          x: Math.round(margin + frac * usableW),
+          y: margin + 4,
+          width: isMajor ? 2 : 1,
+          height: isMajor ? 22 : 12,
+          isMajor,
+        });
+      } else {
+        snapRulerTicks.push({
+          x: margin + 4,
+          y: Math.round(margin + frac * usableH),
+          width: isMajor ? 22 : 12,
+          height: isMajor ? 2 : 1,
+          isMajor,
+        });
+      }
+    }
+  }
+
+  const toOption = (l: GridLayout): KWinEditorLayoutOption => ({
+    id: l.id,
+    name: l.name,
+    summaryLabel: getLayoutSummaryLabel(l),
+    isDefault: l.isDefault,
+  });
+
   return {
     display,
+    displays: session.displays.map((d) => ({
+      id: d.id,
+      label: disambiguatedDisplayName(d, session.displays),
+    })),
     spaceID,
+    workspaceLabel: session.workspaceLabel ?? "",
     layout,
     isMosaic: isMosaicLayout(layout),
     summaryLabel: getLayoutSummaryLabel(layout),
     tiles,
     dividers,
+    snapRulerTicks,
+    activeReadout,
+    hudAtTop: session.hudAtTop,
+    isShiftSnapActive: session.isShiftSnapActive,
+    defaultLayouts: session.defaultLayouts.map(toOption),
+    customLayouts: session.customLayouts.map(toOption),
+    templates: ALL_NEW_LAYOUT_TEMPLATES.map((t) => ({
+      id: t,
+      label: newLayoutTemplateDisplayName(t),
+    })),
+    canUndo: session.canUndo,
+    canRedo: session.canRedo,
+    hasUnsavedChanges: session.hasUnsavedChanges,
+    willForkDefaultOnSave: session.willForkDefaultOnSave,
+    canDeleteCurrentLayout: session.canDeleteCurrentLayout,
+    pendingUnsaved: session.pendingUnsavedAction
+      ? session.pendingActionSummary(session.pendingUnsavedAction)
+      : null,
   };
 }
 
@@ -268,10 +476,24 @@ export function createKWinEngine(
     initialState = initialDefaultWorkspaceState();
   }
 
-  let editorDisplay: DisplayInfo | null = null;
+  let editorSession: GridEditorSession | null = null;
   let editorSpaceID: string | null = null;
-  let editorDraft: GridLayout | null = null;
   let controller: TesserGridController;
+
+  function emitEditor(): void {
+    if (editorSession) {
+      host.onEditorChanged(buildEditorViewModel(editorSession, editorSpaceID));
+    } else {
+      host.onEditorChanged(null);
+    }
+  }
+
+  function closeEditorImmediate(): void {
+    editorSession = null;
+    editorSpaceID = null;
+    controller.setGridEditorOpen(false);
+    host.onEditorChanged(null);
+  }
 
   const adapter: CompositorAdapter = {
     getDisplays: () => host.getDisplays(),
@@ -280,54 +502,90 @@ export function createKWinEngine(
     getWindowFrame: (windowID) => host.getWindowFrame(windowID),
     setWindowFrame: (windowID, frame) => host.setWindowFrame(windowID, frame),
     persistState: (state) => host.saveWorkspaceStateJson(serializeWorkspaceStateJson(state)),
-    showDragOverlay: (overlay) => host.onOverlayChanged(buildOverlayViewModel(overlay)),
+    showDragOverlay: (overlay) => host.onOverlayChanged(buildOverlayViewModel(overlay, false)),
     hideOverlay: () => host.onOverlayChanged(null),
     flashSnapFeedback: (display, layout, target) => {
       host.onOverlayChanged(
-        buildOverlayViewModel({
-          display,
-          layout,
-          highlightedTarget: target,
-          isSweepSpanning: false,
-          triggerModifier: "none",
-          sweepModifierLabel: "Alt",
-          workspaceName: host.getActiveWorkspace(display.id)?.name ?? null,
-          isGridLocked: controller.state.settings.lockGridLayout,
-        }),
+        buildOverlayViewModel(
+          {
+            display,
+            layout,
+            highlightedTarget: target,
+            isSweepSpanning: false,
+            triggerModifier: "none",
+            sweepModifierLabel: "Alt",
+            workspaceName: host.getActiveWorkspace(display.id)?.name ?? null,
+            isGridLocked: controller.state.settings.lockGridLayout,
+          },
+          true,
+        ),
       );
     },
     flashToast: (display, title, subtitle) => host.onToast(display, title, subtitle),
     toggleGridEditor: (display, spaceID) => {
-      if (editorDraft) {
-        editorDisplay = null;
-        editorSpaceID = null;
-        editorDraft = null;
-        host.onEditorChanged(null);
+      if (editorSession) {
+        editorSession.requestCancel();
+        if (editorSession) emitEditor();
         return;
       }
-      editorDisplay = display;
+      const displays = host.getDisplays();
+      const ws = host.getActiveWorkspace(display.id);
+      const initialLayout = controller.activeLayoutForDisplay(display.id);
       editorSpaceID = spaceID;
-      editorDraft = controller.activeLayoutForDisplay(display.id);
+      controller.setGridEditorOpen(true);
       host.onOverlayChanged(null);
-      host.onEditorChanged(buildEditorViewModel(display, spaceID, editorDraft));
+
+      editorSession = new GridEditorSession({
+        displays: displays.length > 0 ? displays : [display],
+        targetDisplay: display,
+        workspaceLabel: ws?.name ?? null,
+        allLayouts: controller.state.layouts,
+        initialLayout,
+        callbacks: {
+          onSelectDisplay: (nextDisplay) => {
+            const nextWS = host.getActiveWorkspace(nextDisplay.id);
+            editorSpaceID = nextWS?.id ?? null;
+            const nextLayout = resolveLayoutForWorkspace(
+              controller.state,
+              nextDisplay.id,
+              editorSpaceID,
+            );
+            editorSession?.loadDisplay(nextDisplay, nextLayout, nextWS?.name ?? null);
+            emitEditor();
+          },
+          onSaveAndApply: (saved, targetDisplay) => {
+            const targetSpace = editorSpaceID;
+            closeEditorImmediate();
+            controller.saveLayout(saved, targetDisplay.id, targetSpace);
+          },
+          onSaveLayoutOnly: (saved, targetDisplay) => {
+            controller.saveLayoutOnly(saved, targetDisplay.id, editorSpaceID);
+          },
+          onCreateLayout: (created, targetDisplay) => {
+            controller.saveLayout(created, targetDisplay.id, editorSpaceID);
+          },
+          onDeleteLayout: (layoutID) => controller.removeLayout(layoutID),
+          onResetAllLayouts: () => controller.resetAllLayoutsToDefaults(),
+          onCancel: () => closeEditorImmediate(),
+        },
+      });
+      emitEditor();
     },
   };
 
   controller = new TesserGridController(initialState, adapter);
 
-  function emitEditor(): void {
-    if (editorDisplay && editorDraft) {
-      host.onEditorChanged(buildEditorViewModel(editorDisplay, editorSpaceID, editorDraft));
-    }
-  }
-
   return {
+    getState(): WorkspaceState {
+      return controller.state;
+    },
     handleShortcut(action: ShortcutAction): void {
       controller.handleShortcutAction(action);
     },
     applyKConfigOverrides(cfg: {
       enableDragToSnap?: boolean;
       dragTrigger?: string;
+      sweepModifier?: string;
       enableDividerAutoSpan?: boolean;
       dividerSpanThreshold?: number;
       enableLinkedWindowResizing?: boolean;
@@ -353,6 +611,10 @@ export function createKWinEngine(
               cfg.dragTrigger !== undefined
                 ? normalizeDragTrigger(cfg.dragTrigger)
                 : current.settings.dragTrigger,
+            sweepModifier:
+              cfg.sweepModifier !== undefined
+                ? normalizeSweepModifier(cfg.sweepModifier)
+                : current.settings.sweepModifier,
             enableDividerAutoSpan:
               cfg.enableDividerAutoSpan ?? current.settings.enableDividerAutoSpan,
             dividerSpanThreshold:
@@ -389,6 +651,7 @@ export function createKWinEngine(
     onWindowClosed(windowID: string): void {
       controller.onWindowClosed(windowID);
     },
+
     // Grid Editor actions invoked from QML
     editorDragDivider(
       divider: KWinEditorDividerVM,
@@ -396,104 +659,172 @@ export function createKWinEngine(
       localY: number,
       snapToFivePercent: boolean,
     ): void {
-      if (!editorDraft || !editorDisplay) return;
+      if (!editorSession) return;
       const snapStep = snapToFivePercent ? 0.05 : undefined;
       const localBounds = {
         x: 0,
         y: 0,
-        width: editorDisplay.workArea.width,
-        height: editorDisplay.workArea.height,
+        width: editorSession.targetDisplay.workArea.width,
+        height: editorSession.targetDisplay.workArea.height,
       };
       if (divider.kind === "regular") {
         const coord = divider.axis === "column" ? localX : localY;
-        const frac = normalizedFraction(coord, divider.axis, editorDraft, localBounds);
-        const res = moveDivider(editorDraft, divider.axis, divider.index, frac, snapStep);
-        if (res) {
-          editorDraft = res.layout;
+        if (editorSession.dragDivider(divider.axis, divider.index, coord, localBounds, snapStep)) {
           emitEditor();
         }
       } else {
         const coord = divider.axis === "column" ? localX : localY;
-        const ratio = normalizedMosaicRatio(coord, {
-          id: divider.id,
-          axis: divider.axis,
-          position: 0,
-          bounds: divider.bounds,
-          ratio: divider.ratio,
-          firstPercent: 50,
-          secondPercent: 50,
-        });
-        const next = moveMosaicDivider(editorDraft, divider.id, ratio, snapStep);
-        if (next) {
-          editorDraft = next;
-          emitEditor();
-        }
+        const ok = editorSession.dragMosaicDivider(
+          {
+            id: divider.id,
+            axis: divider.axis,
+            position: 0,
+            bounds: divider.bounds,
+            ratio: divider.ratio,
+            firstPercent: divider.firstPercent,
+            secondPercent: divider.secondPercent,
+          },
+          coord,
+          snapStep,
+        );
+        if (ok) emitEditor();
       }
+    },
+    editorEndDividerDrag(): void {
+      if (!editorSession) return;
+      editorSession.endDividerDrag();
+      emitEditor();
+    },
+    editorToggleHudPosition(): void {
+      if (!editorSession) return;
+      editorSession.toggleHudPosition();
+      emitEditor();
+    },
+    editorSetName(name: string, continuous = true): void {
+      if (!editorSession) return;
+      if (editorSession.setName(name, continuous)) emitEditor();
+    },
+    editorEndContinuousEdit(): void {
+      if (!editorSession) return;
+      editorSession.endContinuousEdit();
+      emitEditor();
+    },
+    editorCycleFocusedDivider(direction: 1 | -1): void {
+      if (!editorSession) return;
+      editorSession.cycleFocusedDivider(direction);
+      emitEditor();
+    },
+    editorNudgeFocusedDivider(
+      direction: "left" | "right" | "up" | "down",
+      finePrecision: boolean,
+    ): void {
+      if (!editorSession) return;
+      if (editorSession.nudgeFocusedDivider(direction, finePrecision)) emitEditor();
+    },
+    editorRemoveFocusedDivider(): void {
+      if (!editorSession) return;
+      if (editorSession.removeFocusedDivider()) emitEditor();
+    },
+    editorRemoveDivider(axis: TrackAxis, index: number): void {
+      if (!editorSession) return;
+      if (editorSession.removeDivider(axis, index)) emitEditor();
+    },
+    editorEqualizeAxis(axis?: TrackAxis): void {
+      if (!editorSession) return;
+      if (editorSession.equalize(axis)) emitEditor();
+    },
+    editorUndo(): void {
+      if (!editorSession) return;
+      if (editorSession.undo()) emitEditor();
+    },
+    editorRedo(): void {
+      if (!editorSession) return;
+      if (editorSession.redo()) emitEditor();
+    },
+    editorSelectPreset(layoutID: string): void {
+      if (!editorSession) return;
+      editorSession.requestSelectPreset(layoutID);
+      emitEditor();
+    },
+    editorSelectDisplay(displayID: string): void {
+      if (!editorSession) return;
+      const target = editorSession.displays.find((d) => d.id === displayID);
+      if (!target) return;
+      editorSession.requestSelectDisplay(target);
+      emitEditor();
+    },
+    editorCreateNewPreset(template: NewLayoutTemplate): void {
+      if (!editorSession) return;
+      editorSession.requestCreateNewPreset(template);
+      emitEditor();
+    },
+    editorDuplicatePreset(): void {
+      if (!editorSession) return;
+      editorSession.duplicateCurrentPreset();
+      emitEditor();
+    },
+    editorDeletePreset(): void {
+      if (!editorSession) return;
+      if (editorSession.deleteCurrentPreset()) emitEditor();
+    },
+    editorResetAllLayouts(): void {
+      if (!editorSession) return;
+      editorSession.resetAllLayouts();
+      emitEditor();
     },
     editorAddTrack(axis: TrackAxis): void {
-      if (!editorDraft) return;
-      const next = addTrack(editorDraft, axis);
-      if (next) {
-        editorDraft = next;
-        emitEditor();
-      }
+      if (!editorSession) return;
+      if (editorSession.addTrack(axis)) emitEditor();
     },
     editorRemoveTrack(axis: TrackAxis): void {
-      if (!editorDraft) return;
-      const next = removeTrack(editorDraft, axis);
-      if (next) {
-        editorDraft = next;
-        emitEditor();
-      }
+      if (!editorSession) return;
+      if (editorSession.removeTrack(axis)) emitEditor();
     },
     editorConvertToMosaic(): void {
-      if (!editorDraft) return;
-      editorDraft = convertLayoutToMosaic(editorDraft);
-      emitEditor();
+      if (!editorSession) return;
+      if (editorSession.convertToDynamicMosaic()) emitEditor();
     },
     editorSplitTile(leafID: string, axis: TrackAxis): void {
-      if (!editorDraft) return;
-      const next = splitMosaicTile(editorDraft, leafID, axis);
-      if (next) {
-        editorDraft = next;
-        emitEditor();
-      }
+      if (!editorSession) return;
+      if (editorSession.splitMosaicTile(leafID, axis)) emitEditor();
     },
     editorRemoveTile(leafID: string): void {
-      if (!editorDraft) return;
-      const next = removeMosaicTile(editorDraft, leafID);
-      if (next) {
-        editorDraft = next;
-        emitEditor();
-      }
+      if (!editorSession) return;
+      if (editorSession.removeMosaicTile(leafID)) emitEditor();
     },
     editorEqualize(): void {
-      if (!editorDraft) return;
-      editorDraft = equalizeLayout(editorDraft);
-      emitEditor();
+      if (!editorSession) return;
+      if (editorSession.equalize()) emitEditor();
     },
     editorAdjustGap(delta: number): void {
-      if (!editorDraft) return;
-      editorDraft = {
-        ...editorDraft,
-        cellGap: Math.min(48, Math.max(0, editorDraft.cellGap + delta)),
-      };
-      emitEditor();
+      if (!editorSession) return;
+      if (editorSession.adjustWindowGap(delta)) emitEditor();
+    },
+    editorAdjustMargin(delta: number): void {
+      if (!editorSession) return;
+      if (editorSession.adjustOuterMargin(delta)) emitEditor();
     },
     editorSaveAndClose(): void {
-      if (editorDraft && editorDisplay) {
-        controller.saveLayout(editorDraft, editorDisplay.id, editorSpaceID);
-      }
-      editorDisplay = null;
-      editorSpaceID = null;
-      editorDraft = null;
-      host.onEditorChanged(null);
+      if (!editorSession) return;
+      editorSession.saveAndClose();
+    },
+    editorRequestClose(): void {
+      if (!editorSession) return;
+      editorSession.requestCancel();
+      if (editorSession) emitEditor();
+    },
+    editorConfirmPendingAction(saveFirst: boolean): void {
+      if (!editorSession) return;
+      editorSession.confirmPendingAction(saveFirst);
+      if (editorSession) emitEditor();
+    },
+    editorCancelPendingAction(): void {
+      if (!editorSession) return;
+      editorSession.cancelPendingAction();
+      emitEditor();
     },
     editorClose(): void {
-      editorDisplay = null;
-      editorSpaceID = null;
-      editorDraft = null;
-      host.onEditorChanged(null);
+      closeEditorImmediate();
     },
   };
 }

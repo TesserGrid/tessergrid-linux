@@ -33,6 +33,17 @@ import {
 export const DEFAULT_MIN_TRACK_FRACTION = 0.08;
 const UNIFORMITY_TOLERANCE = 1e-4;
 
+/** Names of built-in starter presets, used when migrating persisted layouts that predate `isDefault`. */
+export const STARTER_PRESET_NAMES: ReadonlySet<string> = new Set([
+  "2 × 4 Default",
+  "Focus + Stack",
+  "Ultrawide Bento",
+  "Dashboard 1 + 3",
+  "1 × 2 Halves",
+  "1 × 3 Thirds",
+  "2 × 3 Six-Up",
+]);
+
 /**
  * Resolution-independent grid definition supporting both:
  * - **Regular grids** (`mosaicRoot == null`): orthogonal rows × columns using normalized dividers in `(0, 1)`.
@@ -49,6 +60,8 @@ export interface GridLayout {
   readonly cellGap: number;
   readonly minTrackFraction: number;
   readonly mosaicRoot?: SplitNode | null;
+  /** Whether this layout is one of TesserGrid's built-in default presets (vs. a user-created custom grid). */
+  readonly isDefault: boolean;
 }
 
 export interface GridLayoutInput {
@@ -60,6 +73,7 @@ export interface GridLayoutInput {
   cellGap?: number;
   minTrackFraction?: number;
   mosaicRoot?: SplitNode | null;
+  isDefault?: boolean;
 }
 
 export function equalDividers(trackCount: number): number[] {
@@ -116,6 +130,7 @@ export function createGridLayout(input: GridLayoutInput): GridLayout {
     outerMargin,
     cellGap,
     minTrackFraction,
+    isDefault: Boolean(input.isDefault),
   };
   return mosaicRoot ? { ...base, mosaicRoot } : base;
 }
@@ -128,6 +143,7 @@ export function createUniformLayout(options: {
   outerMargin?: number;
   cellGap?: number;
   minTrackFraction?: number;
+  isDefault?: boolean;
 }): GridLayout {
   const clampedRows = Math.max(1, Math.floor(options.rows));
   const clampedCols = Math.max(1, Math.floor(options.columns));
@@ -145,6 +161,7 @@ export function createUniformLayout(options: {
     cellGap: options.cellGap ?? 8,
     minTrackFraction: effectiveMin,
     mosaicRoot: null,
+    isDefault: options.isDefault ?? false,
   });
 }
 
@@ -155,6 +172,7 @@ export function createMosaicLayout(options: {
   outerMargin?: number;
   cellGap?: number;
   minTrackFraction?: number;
+  isDefault?: boolean;
 }): GridLayout {
   return createGridLayout({
     id: options.id,
@@ -165,6 +183,7 @@ export function createMosaicLayout(options: {
     cellGap: options.cellGap ?? 8,
     minTrackFraction: options.minTrackFraction ?? 0.12,
     mosaicRoot: options.root,
+    isDefault: options.isDefault ?? false,
   });
 }
 
@@ -174,19 +193,28 @@ export function defaultTwoByFourLayout(id?: string): GridLayout {
     name: "2 × 4 Default",
     rows: 2,
     columns: 4,
+    isDefault: true,
   });
 }
 
 export function starterPresets(): GridLayout[] {
   return [
     defaultTwoByFourLayout(),
-    createMosaicLayout({ name: "Focus + Stack", root: focusAndStack() }),
-    createMosaicLayout({ name: "Ultrawide Bento", root: ultrawideBento() }),
-    createMosaicLayout({ name: "Dashboard 1 + 3", root: dashboardOnePlusThree() }),
-    createUniformLayout({ name: "1 × 2 Halves", rows: 1, columns: 2 }),
-    createUniformLayout({ name: "1 × 3 Thirds", rows: 1, columns: 3 }),
-    createUniformLayout({ name: "2 × 3 Six-Up", rows: 2, columns: 3 }),
+    createMosaicLayout({ name: "Focus + Stack", root: focusAndStack(), isDefault: true }),
+    createMosaicLayout({ name: "Ultrawide Bento", root: ultrawideBento(), isDefault: true }),
+    createMosaicLayout({ name: "Dashboard 1 + 3", root: dashboardOnePlusThree(), isDefault: true }),
+    createUniformLayout({ name: "1 × 2 Halves", rows: 1, columns: 2, isDefault: true }),
+    createUniformLayout({ name: "1 × 3 Thirds", rows: 1, columns: 3, isDefault: true }),
+    createUniformLayout({ name: "2 × 3 Six-Up", rows: 2, columns: 3, isDefault: true }),
   ];
+}
+
+export function getDefaultLayouts(layouts: readonly GridLayout[]): GridLayout[] {
+  return layouts.filter((l) => l.isDefault);
+}
+
+export function getCustomLayouts(layouts: readonly GridLayout[]): GridLayout[] {
+  return layouts.filter((l) => !l.isDefault);
 }
 
 // MARK: - Derived Metadata
@@ -286,6 +314,7 @@ export function convertLayoutToMosaic(layout: GridLayout): GridLayout {
     cellGap: layout.cellGap,
     minTrackFraction: Math.max(layout.minTrackFraction, 0.10),
     mosaicRoot: root,
+    isDefault: layout.isDefault,
   });
 }
 
@@ -479,6 +508,7 @@ export function layoutsEqual(a: GridLayout, b: GridLayout): boolean {
   if (
     a.id !== b.id ||
     a.name !== b.name ||
+    a.isDefault !== b.isDefault ||
     Math.abs(a.outerMargin - b.outerMargin) > 1e-9 ||
     Math.abs(a.cellGap - b.cellGap) > 1e-9 ||
     Math.abs(a.minTrackFraction - b.minTrackFraction) > 1e-9 ||

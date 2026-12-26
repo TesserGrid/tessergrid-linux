@@ -7,6 +7,12 @@
   transition-duration: 140ms;
 }
 
+.tessergrid-tile-outline {
+  background-color: transparent;
+  border: 1.5px solid rgba(53, 132, 228, 0.42);
+  border-radius: 12px;
+}
+
 .tessergrid-tile-label {
   font-size: 17px;
   font-weight: 700;
@@ -89,9 +95,64 @@
   border-radius: 12px;
 }
 
+.tessergrid-editor-tile-adjacent {
+  background-color: rgba(53, 132, 228, 0.34);
+  border: 2px solid rgba(153, 193, 241, 0.96);
+}
+
+.tessergrid-editor-tile-pct {
+  font-size: 13px;
+  font-weight: 700;
+  color: #99c1f1;
+}
+
+.tessergrid-editor-tile-px {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.70);
+}
+
 .tessergrid-editor-divider {
   background-color: rgba(98, 160, 234, 0.72);
   border-radius: 4px;
+}
+
+.tessergrid-editor-divider-focused {
+  background-color: rgba(153, 193, 241, 0.95);
+  box-shadow: 0 0 8px rgba(153, 193, 241, 0.85);
+}
+
+.tessergrid-editor-readout {
+  background-color: rgba(16, 20, 28, 0.95);
+  border: 1.5px solid rgba(98, 160, 234, 0.9);
+  border-radius: 999px;
+  padding: 5px 12px;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.42);
+}
+
+.tessergrid-editor-snap-tick {
+  background-color: rgba(98, 160, 234, 0.32);
+}
+
+.tessergrid-editor-snap-tick-major {
+  background-color: rgba(153, 193, 241, 0.72);
+}
+
+.tessergrid-editor-name-entry {
+  background-color: rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 8px;
+  padding: 4px 8px;
+  color: #ffffff;
+  font-size: 12px;
+  width: 145px;
+}
+
+.tessergrid-editor-name-entry:focus {
+  border-color: rgba(98, 160, 234, 0.95);
+  background-color: rgba(255, 255, 255, 0.16);
 }
 
 .tessergrid-editor-divider:hover,
@@ -101,7 +162,7 @@
 }
 
 .tessergrid-editor-toolbar {
-  background-color: rgba(20, 24, 32, 0.92);
+  background-color: rgba(20, 24, 32, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 16px;
   padding: 10px 14px;
@@ -109,11 +170,30 @@
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
 }
 
+.tessergrid-editor-toolbar-row {
+  spacing: 6px;
+}
+
+.tessergrid-editor-hint {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.tessergrid-editor-dirty-badge {
+  background-color: rgba(245, 194, 17, 0.22);
+  border: 1px solid rgba(245, 194, 17, 0.6);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #f9f06b;
+}
+
 .tessergrid-editor-btn {
   background-color: rgba(255, 255, 255, 0.10);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 8px;
-  padding: 5px 10px;
+  padding: 5px 9px;
   color: #ffffff;
   font-size: 12px;
   font-weight: 600;
@@ -121,6 +201,12 @@
 
 .tessergrid-editor-btn:hover {
   background-color: rgba(255, 255, 255, 0.20);
+}
+
+.tessergrid-editor-btn-disabled {
+  background-color: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.35);
 }
 
 .tessergrid-editor-btn-primary {
@@ -132,6 +218,15 @@
   background-color: rgba(98, 160, 234, 0.98);
 }
 
+.tessergrid-editor-btn-danger {
+  background-color: rgba(224, 27, 36, 0.72);
+  border-color: rgba(246, 97, 81, 0.65);
+}
+
+.tessergrid-editor-btn-danger:hover {
+  background-color: rgba(224, 27, 36, 0.92);
+}
+
 .tessergrid-editor-tile-btn {
   background-color: rgba(20, 24, 32, 0.75);
   border: 1px solid rgba(255, 255, 255, 0.2);
@@ -139,4 +234,77 @@
   padding: 3px 7px;
   font-size: 11px;
   color: #ffffff;
+}
+
+.tessergrid-editor-tile-btn:hover {
+  background-color: rgba(53, 132, 228, 0.55);
+}
+
+.tessergrid-editor-tooltip {
+  background-color: rgba(14, 17, 24, 0.96);
+  border: 1px solid rgba(153, 193, 241, 0.45);
+  border-radius: 8px;
+  padding: 5px 10px;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.48);
+}
+
+.tessergrid-editor-popover {
+  background-color: rgba(18, 22, 30, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  padding: 8px;
+  spacing: 4px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.tessergrid-editor-popover-section {
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.55);
+  padding: 4px 8px 2px 8px;
+}
+
+.tessergrid-editor-popover-item {
+  background-color: transparent;
+  border-radius: 7px;
+  padding: 5px 10px;
+  color: #ffffff;
+  font-size: 12px;
+  text-align: left;
+}
+
+.tessergrid-editor-popover-item:hover {
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
+.tessergrid-editor-popover-item-active {
+  background-color: rgba(53, 132, 228, 0.40);
+  font-weight: 700;
+}
+
+.tessergrid-editor-modal-backdrop {
+  background-color: rgba(8, 10, 14, 0.62);
+}
+
+.tessergrid-editor-modal {
+  background-color: rgba(22, 26, 36, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.20);
+  border-radius: 16px;
+  padding: 20px 22px;
+  spacing: 12px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+}
+
+.tessergrid-editor-modal-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.tessergrid-editor-modal-body {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
 }

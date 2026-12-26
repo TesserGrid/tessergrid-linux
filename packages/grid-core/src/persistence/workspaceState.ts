@@ -5,6 +5,7 @@ import {
 } from "../models/appSettings.js";
 import {
   type GridLayout,
+  STARTER_PRESET_NAMES,
   createGridLayout,
   starterPresets,
 } from "../models/gridLayout.js";
@@ -248,6 +249,32 @@ export function deleteLayout(state: WorkspaceState, id: string): WorkspaceState 
   };
 }
 
+/**
+ * Resets all grid layouts and display/workspace assignments back to built-in starter presets,
+ * preserving `settings`.
+ */
+export function resetLayoutsToDefaults(state: WorkspaceState): WorkspaceState {
+  const presets = starterPresets();
+  return {
+    ...state,
+    layouts: presets,
+    defaultLayoutID: presets[0]!.id,
+    displayAssignments: {},
+    workspaceAssignments: {},
+  };
+}
+
+/**
+ * Resets all user preferences (General, Drag-to-Snap & Resizing, Shortcuts, Excluded Apps)
+ * back to factory defaults while preserving grid layouts and monitor/workspace assignments.
+ */
+export function resetSettingsToDefaults(state: WorkspaceState): WorkspaceState {
+  return {
+    ...state,
+    settings: createDefaultAppSettings(),
+  };
+}
+
 // MARK: - JSON Serialization & Cross-Platform macOS/Linux Import-Export
 
 function decodeSplitNode(raw: unknown): SplitNode | null {
@@ -303,6 +330,11 @@ function decodeGridLayout(raw: unknown): GridLayout | null {
       ? decodeSplitNode(obj.mosaicRoot)
       : undefined;
 
+  const isDefault =
+    typeof obj.isDefault === "boolean"
+      ? obj.isDefault
+      : STARTER_PRESET_NAMES.has(obj.name);
+
   return createGridLayout({
     id: obj.id,
     name: obj.name,
@@ -313,6 +345,7 @@ function decodeGridLayout(raw: unknown): GridLayout | null {
     minTrackFraction:
       typeof obj.minTrackFraction === "number" ? obj.minTrackFraction : undefined,
     mosaicRoot,
+    isDefault,
   });
 }
 

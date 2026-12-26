@@ -12,10 +12,13 @@ import {
   createCellSpan,
   createUniformLayout,
   createWorkspaceState,
+  disambiguatedDisplayName,
+  initialDefaultWorkspaceState,
   rectForSpan,
   rectMaxX,
   rectMinX,
   regularTarget,
+  resolveLayoutForWorkspace,
   singleCellSpan,
 } from "../src/index.js";
 
@@ -218,5 +221,62 @@ describe("TesserGridController end-to-end", () => {
       displays[0]!.workArea,
     );
     expect(updatedWin2).toEqual(expectedWin2);
+  });
+
+  it("isolates primary monitor default selection from unassigned secondary monitors", () => {
+    const env = createMockEnv();
+    const fresh = initialDefaultWorkspaceState();
+    env.controller.replaceState(fresh, false);
+
+    const defaultLayout = fresh.layouts[0]!;
+    const alternateLayout = fresh.layouts[1]!;
+
+    env.controller.selectLayout(alternateLayout.id, "DP-1", null);
+
+    expect(resolveLayoutForWorkspace(env.controller.state, "DP-1", null).id).toBe(
+      alternateLayout.id,
+    );
+    expect(resolveLayoutForWorkspace(env.controller.state, "HDMI-1", null).id).toBe(
+      defaultLayout.id,
+    );
+  });
+
+  it("disambiguates duplicate display names and guards cycleNextLayout when editor is open", () => {
+    const displays: DisplayInfo[] = [
+      {
+        id: "DP-1",
+        name: "Dell U2723QE",
+        isPrimary: true,
+        frame: { x: 0, y: 0, width: 2560, height: 1440 },
+        workArea: { x: 0, y: 0, width: 2560, height: 1440 },
+      },
+      {
+        id: "DP-2",
+        name: "Dell U2723QE",
+        isPrimary: false,
+        frame: { x: 2560, y: 0, width: 2560, height: 1440 },
+        workArea: { x: 2560, y: 0, width: 2560, height: 1440 },
+      },
+      {
+        id: "eDP-1",
+        name: "Built-in Display",
+        isPrimary: false,
+        frame: { x: 0, y: 1440, width: 1920, height: 1080 },
+        workArea: { x: 0, y: 1440, width: 1920, height: 1080 },
+      },
+    ];
+    expect(disambiguatedDisplayName(displays[0]!, displays)).toBe("Dell U2723QE (1)");
+    expect(disambiguatedDisplayName(displays[1]!, displays)).toBe("Dell U2723QE (2)");
+    expect(disambiguatedDisplayName(displays[2]!, displays)).toBe("Built-in Display");
+
+    const env = createMockEnv();
+    env.controller.replaceState(initialDefaultWorkspaceState(), false);
+    const before = env.controller.activeLayoutForDisplay("DP-1").id;
+    env.controller.setGridEditorOpen(true);
+    env.controller.cycleNextLayout(false);
+    expect(env.controller.activeLayoutForDisplay("DP-1").id).toBe(before);
+    env.controller.setGridEditorOpen(false);
+    env.controller.cycleNextLayout(false);
+    expect(env.controller.activeLayoutForDisplay("DP-1").id).not.toBe(before);
   });
 });

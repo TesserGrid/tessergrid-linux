@@ -13,6 +13,9 @@
     <entry name="dragTrigger" type="String">
       <default>shift</default>
     </entry>
+    <entry name="sweepModifier" type="String">
+      <default>automatic</default>
+    </entry>
     <entry name="enableDividerAutoSpan" type="Bool">
       <default>true</default>
     </entry>

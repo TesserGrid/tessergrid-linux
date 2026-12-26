@@ -6,6 +6,14 @@
       <summary>Serialized TesserGrid WorkspaceState JSON</summary>
       <description>Stores grid layouts, per-monitor and per-workspace assignments, and user settings.</description>
     </key>
+    <key name="runtime-context" type="s">
+      <default>""</default>
+      <summary>Live GNOME Shell monitor, workspace, and running-app snapshot for Preferences</summary>
+    </key>
+    <key name="open-editor-request" type="s">
+      <default>""</default>
+      <summary>One-shot request from Preferences to open the Interactive Grid Editor</summary>
+    </key>
 
     <key name="move-left" type="as">
       <default>['&lt;Control&gt;&lt;Super&gt;Left']</default>

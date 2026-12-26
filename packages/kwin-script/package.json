@@ -11,7 +11,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "node scripts/build.mjs",
     "package": "node scripts/build.mjs --kwinscript",
-    "test": "node -e \"console.log('kwin-script bundle check via build & typecheck')\"",
+    "test": "vitest run",
     "clean": "rm -rf dist *.kwinscript"
   }
 }

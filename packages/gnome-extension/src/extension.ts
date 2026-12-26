@@ -13,6 +13,7 @@ import {
   ALL_SHORTCUT_ACTIONS,
   type CompositorAdapter,
   type DisplayInfo,
+  type GridLayout,
   type ManagedWindowInfo,
   type ModifierState,
   type Rect,
@@ -23,6 +24,8 @@ import {
   createCellSpan,
   dragTriggerDisplayName,
   getColumnCount,
+  getCustomLayouts,
+  getDefaultLayouts,
   getLayoutSummaryLabel,
   getLeafIDs,
   getRowCount,
@@ -32,6 +35,7 @@ import {
   mosaicTarget,
   parseWorkspaceStateJson,
   regularTarget,
+  resolveLayoutForWorkspace,
   serializeWorkspaceStateJson,
   singleCellSpan,
 } from "@tessergrid/grid-core";
@@ -93,6 +97,11 @@ export default class TesserGridExtension extends Extension {
   private grabBeginSignalID: number | null = null;
   private grabEndSignalID: number | null = null;
   private settingsChangedSignalID: number | null = null;
+  private openEditorRequestSignalID: number | null = null;
+  private monitorsChangedSignalID: number | null = null;
+  private workspaceAddedSignalID: number | null = null;
+  private workspaceRemovedSignalID: number | null = null;
+  private activeWorkspaceSignalID: number | null = null;
   private dragPollTimerID: number | null = null;
   private readonly settleTimerIDs = new Set<number>();
   private activeGrabMode: "move" | "resize" | null = null;
@@ -111,6 +120,23 @@ export default class TesserGridExtension extends Extension {
     this.registerKeybindings();
     this.connectGrabSignals();
     this.installPanelIndicator();
+    this.publishRuntimeContext();
+
+    this.monitorsChangedSignalID = Main.layoutManager.connect("monitors-changed", () => {
+      this.publishRuntimeContext();
+    });
+    this.workspaceAddedSignalID = global.workspace_manager.connect("workspace-added", () => {
+      this.publishRuntimeContext();
+    });
+    this.workspaceRemovedSignalID = global.workspace_manager.connect("workspace-removed", () => {
+      this.publishRuntimeContext();
+    });
+    this.activeWorkspaceSignalID = global.workspace_manager.connect(
+      "active-workspace-changed",
+      () => {
+        this.publishRuntimeContext();
+      },
+    );
 
     const currentFocus = global.display.get_focus_window();
     if (currentFocus) {
@@ -125,7 +151,40 @@ export default class TesserGridExtension extends Extension {
 
     this.settingsChangedSignalID = this.settings.connect("changed::workspace-state", () => {
       if (this.isPersistingSelf || !this.controller) return;
-      this.controller.replaceState(this.loadStateFromSettings(), false);
+      const reloaded = this.loadStateFromSettings();
+      this.controller.replaceState(reloaded, false);
+      if (this.editor?.isOpen) {
+        const displays = this.readDisplays();
+        const activeDisplay = displays.find((d) => d.isPrimary) ?? displays[0];
+        if (activeDisplay) {
+          this.editor.syncExternalLayoutSelection(
+            this.controller.activeLayoutForDisplay(activeDisplay.id),
+            activeDisplay.id,
+            reloaded.layouts,
+          );
+        }
+      }
+    });
+
+    this.openEditorRequestSignalID = this.settings.connect("changed::open-editor-request", () => {
+      if (!this.settings || !this.controller) return;
+      const raw = this.settings.get_string("open-editor-request").trim();
+      if (!raw) return;
+      try {
+        const req = JSON.parse(raw) as { displayID?: string; spaceID?: string | null };
+        const displays = this.readDisplays();
+        const target =
+          (req.displayID ? displays.find((d) => d.id === req.displayID) : null) ??
+          displays.find((d) => d.isPrimary) ??
+          displays[0];
+        if (target) {
+          const resolvedSpace =
+            req.spaceID !== undefined ? req.spaceID : this.readActiveWorkspace().id;
+          this.openEditorForTarget(target, resolvedSpace);
+        }
+      } catch {
+        // Ignore malformed request
+      }
     });
   }
 
@@ -139,6 +198,26 @@ export default class TesserGridExtension extends Extension {
     if (this.settingsChangedSignalID !== null && this.settings) {
       this.settings.disconnect(this.settingsChangedSignalID);
       this.settingsChangedSignalID = null;
+    }
+    if (this.openEditorRequestSignalID !== null && this.settings) {
+      this.settings.disconnect(this.openEditorRequestSignalID);
+      this.openEditorRequestSignalID = null;
+    }
+    if (this.monitorsChangedSignalID !== null) {
+      Main.layoutManager.disconnect(this.monitorsChangedSignalID);
+      this.monitorsChangedSignalID = null;
+    }
+    if (this.workspaceAddedSignalID !== null) {
+      global.workspace_manager.disconnect(this.workspaceAddedSignalID);
+      this.workspaceAddedSignalID = null;
+    }
+    if (this.workspaceRemovedSignalID !== null) {
+      global.workspace_manager.disconnect(this.workspaceRemovedSignalID);
+      this.workspaceRemovedSignalID = null;
+    }
+    if (this.activeWorkspaceSignalID !== null) {
+      global.workspace_manager.disconnect(this.activeWorkspaceSignalID);
+      this.activeWorkspaceSignalID = null;
     }
     if (this.focusWindowSignalID !== null) {
       global.display.disconnect(this.focusWindowSignalID);
@@ -226,20 +305,103 @@ export default class TesserGridExtension extends Extension {
       toggleGridEditor: (display, spaceID) => {
         if (!this.editor || !this.controller) return;
         if (this.editor.isOpen) {
-          this.editor.close();
+          this.editor.requestCancel();
           return;
         }
-        this.overlay?.hide();
-        const layout = this.controller.activeLayoutForDisplay(display.id);
-        this.editor.open(display, spaceID, layout, {
-          onSave: (saved, targetDisplay, targetSpaceID) => {
-            this.controller?.saveLayout(saved, targetDisplay.id, targetSpaceID);
-            this.rebuildMenu();
-          },
-          onClose: () => {},
-        });
+        this.openEditorForTarget(display, spaceID);
       },
     };
+  }
+
+  private openEditorForTarget(display: DisplayInfo, spaceID: string | null): void {
+    if (!this.editor || !this.controller) return;
+    this.overlay?.hide();
+    const displays = this.readDisplays();
+    const allWS = this.readAllWorkspaces();
+    const matchedWS = spaceID ? allWS.find((w) => w.id === spaceID) : null;
+    const workspaceLabel = spaceID ? (matchedWS?.name ?? spaceID) : "All Workspaces";
+    const layout = resolveLayoutForWorkspace(this.controller.state, display.id, spaceID);
+    this.controller.setGridEditorOpen(true);
+    this.editor.open({
+      displays,
+      targetDisplay: display,
+      spaceID,
+      workspaceLabel,
+      allLayouts: this.controller.state.layouts,
+      initialLayout: layout,
+      layoutForDisplay: (nextDisplay) => {
+        const ws = this.readActiveWorkspace();
+        const resolvedSpaceID = spaceID === null ? null : ws.id;
+        const resolvedLayout = resolveLayoutForWorkspace(
+          this.controller!.state,
+          nextDisplay.id,
+          resolvedSpaceID,
+        );
+        return {
+          layout: resolvedLayout,
+          spaceID: resolvedSpaceID,
+          workspaceLabel: resolvedSpaceID === null ? "All Workspaces" : ws.name,
+        };
+      },
+      onSaveAndApply: (saved, targetDisplay, targetSpaceID) => {
+        this.controller?.saveLayout(saved, targetDisplay.id, targetSpaceID);
+        this.rebuildMenu();
+      },
+      onSaveLayoutOnly: (saved, targetDisplay, targetSpaceID) => {
+        this.controller?.saveLayoutOnly(saved, targetDisplay.id, targetSpaceID);
+        this.rebuildMenu();
+      },
+      onCreateLayout: (created, targetDisplay, targetSpaceID) => {
+        this.controller?.saveLayout(created, targetDisplay.id, targetSpaceID);
+        this.rebuildMenu();
+      },
+      onDeleteLayout: (layoutID) => {
+        const deleted = this.controller?.removeLayout(layoutID) ?? false;
+        if (deleted) this.rebuildMenu();
+        return deleted;
+      },
+      onResetAllLayouts: () => {
+        const fresh = this.controller?.resetAllLayoutsToDefaults() ?? [];
+        this.rebuildMenu();
+        return fresh;
+      },
+      onClose: () => {
+        this.controller?.setGridEditorOpen(false);
+      },
+    });
+  }
+
+  private publishRuntimeContext(): void {
+    if (!this.settings) return;
+    try {
+      const displays = this.readDisplays().map((d) => ({
+        id: d.id,
+        name: d.name,
+        isPrimary: d.isPrimary,
+      }));
+      const workspaces = this.readAllWorkspaces().map((w) => ({
+        id: w.id,
+        name: w.name,
+        isCurrent: w.isCurrent,
+      }));
+      const runningAppSet = new Set<string>();
+      for (const win of this.windowRefs.values()) {
+        try {
+          const appID = win.get_gtk_application_id() || win.get_wm_class() || "";
+          if (appID.trim()) runningAppSet.add(appID.trim());
+        } catch {
+          // Ignore closed window references
+        }
+      }
+      const payload = JSON.stringify({
+        displays,
+        workspaces,
+        runningApps: Array.from(runningAppSet).sort((a, b) => a.localeCompare(b)),
+      });
+      this.settings.set_string("runtime-context", payload);
+    } catch {
+      // Non-fatal if schema hasn't been recompiled yet
+    }
   }
 
   private readDisplays(): DisplayInfo[] {
@@ -436,6 +598,7 @@ export default class TesserGridExtension extends Extension {
     indicator.add_child(icon);
     indicator.menu.connect("open-state-changed", (_menu?: unknown, isOpen?: unknown) => {
       if (isOpen) {
+        this.publishRuntimeContext();
         this.rebuildMenu();
       }
     });
@@ -468,9 +631,12 @@ export default class TesserGridExtension extends Extension {
     });
     menu.addMenuItem(editItem);
 
-    // Switch Layout submenu
+    // Switch Layout submenu (grouped into Default and Custom sections)
     const switchMenu = new PopupMenu.PopupSubMenuMenuItem("Switch Layout");
-    for (const layout of this.controller.state.layouts) {
+    const defaultLayouts = getDefaultLayouts(this.controller.state.layouts);
+    const customLayouts = getCustomLayouts(this.controller.state.layouts);
+
+    const addLayoutMenuItem = (layout: GridLayout) => {
       const item = new PopupMenu.PopupMenuItem(
         `${layout.name} (${getLayoutSummaryLabel(layout)})`,
       );
@@ -478,9 +644,38 @@ export default class TesserGridExtension extends Extension {
         item.setOrnament(PopupMenu.Ornament.CHECK);
       }
       item.connect("activate", () => {
-        this.controller?.selectLayout(layout.id, displayID, activeWS.id);
+        const applyLayout = () => {
+          if (!this.controller) return;
+          this.controller.selectLayout(layout.id, displayID, activeWS.id);
+          if (this.editor?.isOpen) {
+            this.editor.syncExternalLayoutSelection(
+              layout,
+              displayID,
+              this.controller.state.layouts,
+            );
+          }
+          this.rebuildMenu();
+        };
+        if (this.editor?.hasUnsavedChanges) {
+          this.editor.requestExternalLayoutApply(layout, applyLayout);
+        } else {
+          applyLayout();
+        }
       });
       switchMenu.menu.addMenuItem(item);
+    };
+
+    if (defaultLayouts.length > 0) {
+      switchMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem("Default"));
+      for (const layout of defaultLayouts) {
+        addLayoutMenuItem(layout);
+      }
+    }
+    if (customLayouts.length > 0) {
+      switchMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem("Custom"));
+      for (const layout of customLayouts) {
+        addLayoutMenuItem(layout);
+      }
     }
     switchMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
     const setMonitorDefault = new PopupMenu.PopupMenuItem("Set Current Layout as Monitor Default");
@@ -507,6 +702,14 @@ export default class TesserGridExtension extends Extension {
       item.connect("activate", () => this.controller?.setActiveWindowGap(gap));
       gapMenu.menu.addMenuItem(item);
     }
+    gapMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+    const incGap = new PopupMenu.PopupMenuItem("Increase Gap (+2 px)");
+    incGap.connect("activate", () => this.controller?.setActiveWindowGap(active.cellGap + 2));
+    gapMenu.menu.addMenuItem(incGap);
+    const decGap = new PopupMenu.PopupMenuItem("Decrease Gap (−2 px)");
+    decGap.setSensitive(active.cellGap > 0);
+    decGap.connect("activate", () => this.controller?.setActiveWindowGap(active.cellGap - 2));
+    gapMenu.menu.addMenuItem(decGap);
     menu.addMenuItem(gapMenu);
 
     const marginMenu = new PopupMenu.PopupSubMenuMenuItem(
@@ -563,6 +766,7 @@ export default class TesserGridExtension extends Extension {
     snapMenu.menu.addMenuItem(fullItem);
 
     if (isMosaicLayout(active) && active.mosaicRoot) {
+      snapMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
       getLeafIDs(active.mosaicRoot).forEach((leafID, idx) => {
         const tileItem = new PopupMenu.PopupMenuItem(`Tile ${idx + 1}`);
         tileItem.connect("activate", () =>
@@ -573,15 +777,18 @@ export default class TesserGridExtension extends Extension {
     } else {
       const cols = getColumnCount(active);
       const rows = getRowCount(active);
+      if (cols >= 2 || rows >= 2) {
+        snapMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem("Quick Spans"));
+      }
       if (cols >= 2) {
         const mid = Math.floor(cols / 2) - 1;
-        const leftHalf = new PopupMenu.PopupMenuItem("Left Half");
+        const leftHalf = new PopupMenu.PopupMenuItem(`Left Half (Cols 1–${mid + 1})`);
         leftHalf.connect("activate", () =>
           this.controller?.snapFrontWindow(regularTarget(createCellSpan(0, rows - 1, 0, mid)), true),
         );
         snapMenu.menu.addMenuItem(leftHalf);
 
-        const rightHalf = new PopupMenu.PopupMenuItem("Right Half");
+        const rightHalf = new PopupMenu.PopupMenuItem(`Right Half (Cols ${mid + 2}–${cols})`);
         rightHalf.connect("activate", () =>
           this.controller?.snapFrontWindow(
             regularTarget(createCellSpan(0, rows - 1, mid + 1, cols - 1)),
@@ -590,6 +797,27 @@ export default class TesserGridExtension extends Extension {
         );
         snapMenu.menu.addMenuItem(rightHalf);
       }
+      if (rows >= 2) {
+        const topRow = new PopupMenu.PopupMenuItem("Top Row");
+        topRow.connect("activate", () =>
+          this.controller?.snapFrontWindow(
+            regularTarget(createCellSpan(0, 0, 0, cols - 1)),
+            true,
+          ),
+        );
+        snapMenu.menu.addMenuItem(topRow);
+
+        const bottomRow = new PopupMenu.PopupMenuItem("Bottom Row");
+        bottomRow.connect("activate", () =>
+          this.controller?.snapFrontWindow(
+            regularTarget(createCellSpan(rows - 1, rows - 1, 0, cols - 1)),
+            true,
+          ),
+        );
+        snapMenu.menu.addMenuItem(bottomRow);
+      }
+
+      snapMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
       for (let r = 0; r < rows; r += 1) {
         for (let c = 0; c < cols; c += 1) {
           const cellItem = new PopupMenu.PopupMenuItem(`Row ${r + 1}, Col ${c + 1}`);
@@ -600,6 +828,58 @@ export default class TesserGridExtension extends Extension {
         }
       }
     }
+
+    // Move / Expand / Shrink actions (matching macOS menu bar)
+    snapMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem("Move & Resize"));
+    const moveDirs: ReadonlyArray<[string, "left" | "right" | "up" | "down"]> = [
+      ["Move Left", "left"],
+      ["Move Right", "right"],
+      ["Move Up", "up"],
+      ["Move Down", "down"],
+    ];
+    for (const [label, dir] of moveDirs) {
+      const mi = new PopupMenu.PopupMenuItem(label);
+      mi.connect("activate", () => this.controller?.moveFrontWindow(dir, true));
+      snapMenu.menu.addMenuItem(mi);
+    }
+    const nextDispItem = new PopupMenu.PopupMenuItem("Move to Next Display");
+    nextDispItem.setSensitive(displays.length >= 2);
+    nextDispItem.connect("activate", () =>
+      this.controller?.moveFrontWindowToAdjacentDisplay(1, true),
+    );
+    snapMenu.menu.addMenuItem(nextDispItem);
+
+    const prevDispItem = new PopupMenu.PopupMenuItem("Move to Previous Display");
+    prevDispItem.setSensitive(displays.length >= 2);
+    prevDispItem.connect("activate", () =>
+      this.controller?.moveFrontWindowToAdjacentDisplay(-1, true),
+    );
+    snapMenu.menu.addMenuItem(prevDispItem);
+
+    snapMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem("Expand & Shrink"));
+    const expandDirs: ReadonlyArray<[string, "left" | "right" | "up" | "down"]> = [
+      ["Expand Left", "left"],
+      ["Expand Right", "right"],
+      ["Expand Up", "up"],
+      ["Expand Down", "down"],
+    ];
+    for (const [label, dir] of expandDirs) {
+      const ei = new PopupMenu.PopupMenuItem(label);
+      ei.connect("activate", () => this.controller?.expandFrontWindow(dir, true));
+      snapMenu.menu.addMenuItem(ei);
+    }
+    const shrinkDirs: ReadonlyArray<[string, "left" | "right" | "up" | "down"]> = [
+      ["Shrink from Right", "left"],
+      ["Shrink from Left", "right"],
+      ["Shrink from Bottom", "up"],
+      ["Shrink from Top", "down"],
+    ];
+    for (const [label, dir] of shrinkDirs) {
+      const si = new PopupMenu.PopupMenuItem(label);
+      si.connect("activate", () => this.controller?.shrinkFrontWindow(dir, true));
+      snapMenu.menu.addMenuItem(si);
+    }
+
     menu.addMenuItem(snapMenu);
 
     const undoItem = new PopupMenu.PopupMenuItem("Undo Last Snap");

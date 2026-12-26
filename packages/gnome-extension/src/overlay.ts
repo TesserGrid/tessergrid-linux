@@ -148,6 +148,19 @@ export class GnomeOverlayController {
       height: display.workArea.height,
     };
     const tiles = resolveTiles(layout, localBounds);
+    for (const tile of tiles) {
+      if (snapTargetContainsTile(target, tile)) continue;
+      root.add_child(
+        new St.Widget({
+          style_class: "tessergrid-tile-outline",
+          x: tile.rect.x,
+          y: tile.rect.y,
+          width: tile.rect.width,
+          height: tile.rect.height,
+          reactive: false,
+        }),
+      );
+    }
     const zoneRect = rectForTarget(target, layout, localBounds);
     root.add_child(this.createActiveZoneCard(target, tiles, zoneRect));
     root.show();
