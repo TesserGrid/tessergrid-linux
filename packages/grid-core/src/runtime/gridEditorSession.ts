@@ -773,6 +773,7 @@ export class GridEditorSession {
   }
 
   setWindowGap(gap: number, continuous = false): boolean {
+    if (!Number.isFinite(gap)) return false;
     const clamped = Math.min(48, Math.max(0, gap));
     if (continuous) {
       this.beginContinuousEdit();
@@ -790,6 +791,7 @@ export class GridEditorSession {
   }
 
   setOuterMargin(margin: number, continuous = false): boolean {
+    if (!Number.isFinite(margin)) return false;
     const clamped = Math.min(48, Math.max(0, margin));
     if (continuous) {
       this.beginContinuousEdit();

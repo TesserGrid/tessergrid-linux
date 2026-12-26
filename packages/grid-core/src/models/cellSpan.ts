@@ -150,6 +150,8 @@ export function expandCellSpan(
   columnCount: number,
 ): CellSpan {
   const clamped = clampCellSpan(span, rowCount, columnCount);
+  const maxRow = Math.max(0, rowCount - 1);
+  const maxCol = Math.max(0, columnCount - 1);
   switch (direction) {
     case "left":
       return {
@@ -163,7 +165,7 @@ export function expandCellSpan(
         rowStart: clamped.rowStart,
         rowEnd: clamped.rowEnd,
         colStart: clamped.colStart,
-        colEnd: Math.min(columnCount - 1, clamped.colEnd + 1),
+        colEnd: Math.min(maxCol, clamped.colEnd + 1),
       };
     case "up":
       return {
@@ -175,7 +177,7 @@ export function expandCellSpan(
     case "down":
       return {
         rowStart: clamped.rowStart,
-        rowEnd: Math.min(rowCount - 1, clamped.rowEnd + 1),
+        rowEnd: Math.min(maxRow, clamped.rowEnd + 1),
         colStart: clamped.colStart,
         colEnd: clamped.colEnd,
       };

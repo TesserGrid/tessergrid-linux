@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   type KWinEditorViewModel,
   type KWinHostBridge,
+  type KWinOverlayViewModel,
   createKWinEngine,
+  getKWinShortcutSpecs,
 } from "../src/kwinEngine.js";
 
 describe("KWinEngine (v0.1.6 parity)", () => {
@@ -94,5 +96,77 @@ describe("KWinEngine (v0.1.6 parity)", () => {
     engine.editorEndDividerDrag();
     expect(lastEditor!.activeReadout).toBeNull();
     expect(lastEditor!.snapRulerTicks).toHaveLength(0);
+  });
+
+  it("exposes all 19 KWin shortcut specs, falls back on corrupt JSON, and drives drag overlay + mosaic editor VMs", () => {
+    const specs = getKWinShortcutSpecs();
+    expect(specs).toHaveLength(19);
+    expect(specs.every((s) => s.id.startsWith("tessergrid_") && s.defaultKey.length > 0)).toBe(true);
+
+    let lastOverlay: KWinOverlayViewModel | null = null;
+    let lastEditor: KWinEditorViewModel | null = null;
+    const winFrames = new Map([["w1", { x: 100, y: 100, width: 500, height: 400 }]]);
+
+    const host: KWinHostBridge = {
+      getDisplays: () => [
+        {
+          id: "screen-0",
+          name: "DP-1",
+          isPrimary: true,
+          frame: { x: 0, y: 0, width: 1600, height: 800 },
+          workArea: { x: 0, y: 0, width: 1600, height: 800 },
+        },
+      ],
+      getActiveWorkspace: () => ({ id: "desktop-1", index: 0, name: "Desktop 1", isCurrent: true }),
+      getFocusedWindow: () => ({
+        id: "w1",
+        appID: "konsole",
+        title: "Konsole",
+        frame: winFrames.get("w1")!,
+      }),
+      getWindowFrame: (id) => winFrames.get(id) ?? null,
+      setWindowFrame: (id, frame) => {
+        winFrames.set(id, frame);
+        return true;
+      },
+      saveWorkspaceStateJson: () => {},
+      onOverlayChanged: (model) => {
+        lastOverlay = model;
+      },
+      onToast: () => {},
+      onEditorChanged: (model) => {
+        lastEditor = model;
+      },
+    };
+
+    // Corrupt initial JSON safely falls back to defaults
+    const engine = createKWinEngine("{corrupt json", host);
+    expect(engine.getState().layouts.length).toBeGreaterThan(0);
+
+    // Drag-to-snap overlay VM
+    expect(engine.beginMoveDrag(host.getFocusedWindow()!)).toBe(true);
+    engine.updateMoveDrag(200, 200, { super: false, shift: true, alt: false, control: false });
+    expect(lastOverlay).not.toBeNull();
+    expect(lastOverlay!.isFlashMode).toBe(false);
+    expect(lastOverlay!.activeZone?.title).toBe("Row 1 · Col 1");
+    expect(engine.endMoveDrag({ super: false, shift: true, alt: false, control: false })).toBe(true);
+    expect(lastOverlay).toBeNull();
+
+    // Shortcut flash feedback VM
+    engine.handleShortcut("snapFullGrid");
+    expect(lastOverlay).not.toBeNull();
+    expect(lastOverlay!.isFlashMode).toBe(true);
+
+    // Mosaic editor VM: convert to mosaic, drag mosaic divider with snap readout, split & remove tile
+    engine.handleShortcut("toggleGridEditor");
+    expect(lastEditor).not.toBeNull();
+    engine.editorConvertToMosaic();
+    expect(lastEditor!.isMosaic).toBe(true);
+    expect(lastEditor!.dividers.length).toBeGreaterThan(0);
+    const mosaicDiv = lastEditor!.dividers[0]!;
+    engine.editorDragDivider(mosaicDiv, 420, 300, true);
+    expect(lastEditor!.activeReadout?.text).toContain("5% SNAP");
+    engine.editorEndDividerDrag();
+    expect(lastEditor!.activeReadout).toBeNull();
   });
 });

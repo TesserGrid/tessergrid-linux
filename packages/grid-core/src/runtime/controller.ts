@@ -705,11 +705,13 @@ export class TesserGridController {
   }
 
   setActiveWindowGap(gap: number): boolean {
+    if (!Number.isFinite(gap)) return false;
     const clamped = Math.min(Math.max(gap, 0), 48);
     return this.mutateActiveLayout((layout) => ({ ...layout, cellGap: clamped }));
   }
 
   setActiveOuterMargin(margin: number): boolean {
+    if (!Number.isFinite(margin)) return false;
     const clamped = Math.min(Math.max(margin, 0), 48);
     return this.mutateActiveLayout((layout) => ({ ...layout, outerMargin: clamped }));
   }
@@ -757,6 +759,7 @@ export class TesserGridController {
     const layout = resolveLayoutForWorkspace(this._state, display.id, workspace?.id ?? null);
     if (session.activeDisplay?.id !== display.id) {
       session.sweepAnchorTarget = null;
+      session.activeTarget = null;
     }
 
     const sweep = resolveSecondarySweepModifier(settings.dragTrigger, settings.sweepModifier);

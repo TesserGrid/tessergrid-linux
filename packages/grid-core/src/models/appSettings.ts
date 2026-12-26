@@ -151,7 +151,10 @@ export function createDefaultAppSettings(
     enableDragToSnap: overrides.enableDragToSnap ?? true,
     dragTrigger: overrides.dragTrigger ?? "shift",
     sweepModifier: overrides.sweepModifier ?? "automatic",
-    dividerSpanThreshold: Math.max(0, overrides.dividerSpanThreshold ?? 24),
+    dividerSpanThreshold:
+      overrides.dividerSpanThreshold !== undefined && Number.isFinite(overrides.dividerSpanThreshold)
+        ? Math.max(0, overrides.dividerSpanThreshold)
+        : 24,
     enableDividerAutoSpan: overrides.enableDividerAutoSpan ?? true,
     enableLinkedWindowResizing: overrides.enableLinkedWindowResizing ?? true,
     lockGridLayout: overrides.lockGridLayout ?? false,

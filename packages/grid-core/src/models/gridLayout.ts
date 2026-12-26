@@ -145,9 +145,12 @@ export function createUniformLayout(options: {
   minTrackFraction?: number;
   isDefault?: boolean;
 }): GridLayout {
-  const clampedRows = Math.max(1, Math.floor(options.rows));
-  const clampedCols = Math.max(1, Math.floor(options.columns));
-  const requestedMin = options.minTrackFraction ?? DEFAULT_MIN_TRACK_FRACTION;
+  const clampedRows = Number.isFinite(options.rows) ? Math.max(1, Math.floor(options.rows)) : 1;
+  const clampedCols = Number.isFinite(options.columns) ? Math.max(1, Math.floor(options.columns)) : 1;
+  const requestedMin =
+    options.minTrackFraction !== undefined && Number.isFinite(options.minTrackFraction)
+      ? options.minTrackFraction
+      : DEFAULT_MIN_TRACK_FRACTION;
   const effectiveMin = Math.min(
     requestedMin,
     (1.0 / Math.max(clampedRows, clampedCols)) * 0.5,
@@ -396,7 +399,7 @@ export function moveDivider(
   proposedValue: number,
   snapStep?: number,
 ): { layout: GridLayout; value: number } | null {
-  if (isMosaicLayout(layout)) return null;
+  if (isMosaicLayout(layout) || !Number.isFinite(proposedValue)) return null;
   const current = [...getDividersForAxis(layout, axis)];
   if (index < 0 || index >= current.length) return null;
 
@@ -405,7 +408,7 @@ export function moveDivider(
     (index === current.length - 1 ? 1.0 : current[index + 1]!) - layout.minTrackFraction;
 
   let candidate = proposedValue;
-  if (snapStep !== undefined && snapStep > 0) {
+  if (snapStep !== undefined && Number.isFinite(snapStep) && snapStep > 0) {
     candidate = Math.round(candidate / snapStep) * snapStep;
   }
 
@@ -452,7 +455,9 @@ export function moveMosaicDivider(
   proposedRatio: number,
   snapStep?: number,
 ): GridLayout | null {
-  if (!layout.mosaicRoot || !containsSplit(layout.mosaicRoot, splitID)) return null;
+  if (!layout.mosaicRoot || !Number.isFinite(proposedRatio) || !containsSplit(layout.mosaicRoot, splitID)) {
+    return null;
+  }
   return {
     ...layout,
     mosaicRoot: updatingSplitRatio(

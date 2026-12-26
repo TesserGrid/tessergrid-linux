@@ -128,7 +128,7 @@ export function sanitizeSplitNode(
 
     if (depth >= effectiveMaxDepth) {
       const fallbackID = getLeafIDs(current.split.first)[0] ?? generateUUID();
-      const uniqueID = !seenLeafIDs.has(fallbackID) ? fallbackID : generateUUID();
+      const uniqueID = fallbackID && !seenLeafIDs.has(fallbackID) ? fallbackID : generateUUID();
       seenLeafIDs.add(uniqueID);
       return leafNode(uniqueID);
     }
@@ -166,7 +166,8 @@ export function splittingLeaf(
 ): SplitNode {
   if (isLeafNode(node)) {
     if (node.leaf.id !== targetID) return node;
-    const clamped = Math.min(Math.max(ratio, 0.15), 0.85);
+    const safeRatio = Number.isFinite(ratio) ? ratio : 0.5;
+    const clamped = Math.min(Math.max(safeRatio, 0.15), 0.85);
     return splitNode(
       axis,
       clamped,
@@ -214,12 +215,13 @@ export function updatingSplitRatio(
   minRatio = 0.12,
   snapStep?: number,
 ): SplitNode {
-  if (isLeafNode(node)) return node;
+  if (isLeafNode(node) || !Number.isFinite(proposedRatio)) return node;
 
   if (node.split.id === splitID) {
-    const bound = Math.min(Math.max(minRatio, 0.05), 0.45);
+    const safeMin = Number.isFinite(minRatio) ? minRatio : 0.12;
+    const bound = Math.min(Math.max(safeMin, 0.05), 0.45);
     let candidate = proposedRatio;
-    if (snapStep !== undefined && snapStep > 0) {
+    if (snapStep !== undefined && Number.isFinite(snapStep) && snapStep > 0) {
       candidate = Math.round(candidate / snapStep) * snapStep;
     }
     const clamped = Math.min(Math.max(candidate, bound), 1.0 - bound);

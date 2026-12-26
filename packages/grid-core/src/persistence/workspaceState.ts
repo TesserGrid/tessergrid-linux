@@ -372,14 +372,14 @@ function stringRecord(raw: unknown): Record<string, string> {
 }
 
 function checkByteSize(jsonText: string): void {
-  const bytes = jsonText.length * 2; // fast upper bound; exact UTF-8 check below if close
+  const bytes = jsonText.length * 3; // fast upper bound (max 3 UTF-8 bytes per UTF-16 code unit); exact UTF-8 check below if close
   if (bytes > MAX_STATE_FILE_BYTES) {
     let utf8Bytes = 0;
     for (let i = 0; i < jsonText.length; i += 1) {
       const code = jsonText.charCodeAt(i);
       if (code < 0x80) utf8Bytes += 1;
       else if (code < 0x800) utf8Bytes += 2;
-      else if (code >= 0xd800 && code <= 0xdbff) {
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < jsonText.length) {
         utf8Bytes += 4;
         i += 1;
       } else utf8Bytes += 3;
