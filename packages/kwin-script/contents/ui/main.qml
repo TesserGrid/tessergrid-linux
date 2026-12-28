@@ -106,27 +106,47 @@ Item {
     }
 
     function applyKWinAppVisibility(assignedSet, hideOtherApps, excludedSet) {
-        var assignedLower = {}
-        assignedSet.forEach(function(v) { assignedLower[String(v).trim().toLowerCase()] = true })
-        var excludedLower = {}
-        excludedSet.forEach(function(v) { excludedLower[String(v).trim().toLowerCase()] = true })
+        var assignedLower = Object.create(null)
+        assignedSet.forEach(function(v) {
+            var key = String(v).trim().toLowerCase()
+            if (key) assignedLower[key] = true
+        })
+        var excludedLower = Object.create(null)
+        excludedSet.forEach(function(v) {
+            var key = String(v).trim().toLowerCase()
+            if (key) excludedLower[key] = true
+        })
 
         var wins = Workspace.windows || []
-        var firstActivated = false
+        var assignedWins = []
+        var otherWins = []
         for (var i = 0; i < wins.length; i++) {
             var w = wins[i]
             if (!w || !w.normalWindow) continue
-            var appId = String(w.resourceClass || w.desktopFileName || "").trim().toLowerCase()
-            if (!appId) continue
-            if (assignedLower[appId]) {
-                w.minimized = false
-                if (!firstActivated) {
-                    Workspace.activeWindow = w
-                    firstActivated = true
-                }
-            } else if (hideOtherApps && !excludedLower[appId]) {
-                w.minimized = true
+            var resClass = String(w.resourceClass || "").trim().toLowerCase()
+            var deskFile = String(w.desktopFileName || "").trim().toLowerCase()
+            if (!resClass && !deskFile) continue
+
+            var isAssigned = (resClass && assignedLower[resClass]) || (deskFile && assignedLower[deskFile])
+            var isExcluded = (resClass && excludedLower[resClass]) || (deskFile && excludedLower[deskFile])
+            if (isAssigned) {
+                assignedWins.push(w)
+            } else if (hideOtherApps && !isExcluded) {
+                otherWins.push(w)
             }
+        }
+
+        // Never minimize everything on screen when zero assigned apps are running
+        if (assignedWins.length === 0) return
+
+        for (var a = 0; a < assignedWins.length; a++) {
+            assignedWins[a].minimized = false
+            if (a === 0) {
+                Workspace.activeWindow = assignedWins[a]
+            }
+        }
+        for (var o = 0; o < otherWins.length; o++) {
+            otherWins[o].minimized = true
         }
     }
 

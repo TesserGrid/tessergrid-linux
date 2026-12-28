@@ -10,6 +10,7 @@ export const LINUX_RELEASES_PAGE_URL =
   "https://github.com/TesserGrid/tessergrid-linux/releases";
 export const LINUX_ALLOWED_DOWNLOAD_PREFIX =
   "https://github.com/TesserGrid/tessergrid-linux/releases/download/";
+export const MAX_UPDATE_DOWNLOAD_BYTES = 100 * 1024 * 1024; // 100 MB safety cap
 
 export type LinuxUpdateTarget = "gnome" | "kde" | "x11";
 
@@ -18,8 +19,10 @@ export interface LinuxReleaseInfo {
   readonly version: SemanticVersion;
   readonly title: string;
   readonly releaseURL: string;
+  readonly assetName: string | null;
   readonly downloadURL: string | null;
   readonly expectedSHA256: string | null;
+  readonly sha256SumsURL: string | null;
   readonly assetSizeBytes: number | null;
   readonly canInstallDirectly: boolean;
 }
@@ -52,6 +55,24 @@ export function extractUpdateSHA256(digest: string | null | undefined): string |
     ? trimmed.slice("sha256:".length).toLowerCase()
     : trimmed.toLowerCase();
   return /^[0-9a-f]{64}$/.test(hex) ? hex : null;
+}
+
+/** Parses a standard `sha256sum` file (`<hex>  <filename>`) and extracts the digest for `assetName`. */
+export function parseSha256SumsText(text: string, assetName: string): string | null {
+  const target = assetName.trim().toLowerCase();
+  if (!target) return null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line);
+    if (!match) continue;
+    const filePart = match[2]!.trim().replace(/^\.\//, "");
+    const baseName = filePart.split("/").pop()?.toLowerCase() ?? "";
+    if (filePart.toLowerCase() === target || baseName === target) {
+      return match[1]!.toLowerCase();
+    }
+  }
+  return null;
 }
 
 function assetSuffixForTarget(target: LinuxUpdateTarget): string {
@@ -107,20 +128,31 @@ export function evaluateLinuxReleaseJson(
   const suffix = assetSuffixForTarget(target);
   const assets = Array.isArray(obj.assets) ? obj.assets : [];
   let matchedAsset: Record<string, unknown> | null = null;
+  let sha256SumsAsset: Record<string, unknown> | null = null;
   for (const item of assets) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const rec = item as Record<string, unknown>;
-    if (typeof rec.name === "string" && rec.name.toLowerCase().endsWith(suffix)) {
+    if (typeof rec.name !== "string") continue;
+    const lowerName = rec.name.toLowerCase();
+    if (!matchedAsset && lowerName.endsWith(suffix)) {
       matchedAsset = rec;
-      break;
+    } else if (!sha256SumsAsset && lowerName === "sha256sums.txt") {
+      sha256SumsAsset = rec;
     }
   }
 
+  const assetName =
+    matchedAsset && typeof matchedAsset.name === "string" ? matchedAsset.name : null;
   const rawDownloadURL =
     matchedAsset && typeof matchedAsset.browser_download_url === "string"
       ? matchedAsset.browser_download_url
       : null;
   const downloadURL = isAllowedLinuxDownloadURL(rawDownloadURL) ? rawDownloadURL : null;
+  const rawSumsURL =
+    sha256SumsAsset && typeof sha256SumsAsset.browser_download_url === "string"
+      ? sha256SumsAsset.browser_download_url
+      : null;
+  const sha256SumsURL = isAllowedLinuxDownloadURL(rawSumsURL) ? rawSumsURL : null;
   const expectedSHA256 =
     matchedAsset && typeof matchedAsset.digest === "string"
       ? extractUpdateSHA256(matchedAsset.digest)
@@ -139,8 +171,10 @@ export function evaluateLinuxReleaseJson(
     version: remoteVersion,
     title,
     releaseURL,
+    assetName,
     downloadURL,
     expectedSHA256,
+    sha256SumsURL,
     assetSizeBytes,
     canInstallDirectly: downloadURL !== null,
   };

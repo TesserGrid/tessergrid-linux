@@ -323,7 +323,11 @@ export class TesserGridController {
 
   /** Returns the user's custom name for `workspace` if set, otherwise its default label. */
   displayNameForWorkspace(workspace: WorkspaceInfo): string {
-    return customNameForSpace(this._state, workspace.id) ?? workspace.name;
+    return (
+      customNameForSpace(this._state, workspace.id) ??
+      customNameForSpace(this._state, `desktop-${workspace.index + 1}`) ??
+      workspace.name
+    );
   }
 
   /**
@@ -501,36 +505,45 @@ export class TesserGridController {
 
   /**
    * Switches the desktop environment to the native workspace/desktop identified by `spaceID`,
-   * clearing any active App Workspace so indicators reflect the destination desktop.
+   * clearing any active App Workspace only when the desktop is already active or switching succeeds.
    */
   switchToDesktopWorkspace(spaceID: string, showFeedback = true): boolean {
-    if (this._state.activeLogicalWorkspaceID !== null) {
-      this._state = setActiveLogicalWorkspace(this._state, null);
-      this.adapter.persistState(this._state);
-    }
-
     const targetDisplay = this.resolveActiveDisplay();
     const activeWS = this.adapter.getActiveWorkspace(targetDisplay?.id);
     const allWorkspaces = this.adapter.getWorkspaces?.(targetDisplay?.id) ?? [];
-    const targetWS = allWorkspaces.find((w) => w.id === spaceID) ?? (activeWS?.id === spaceID ? activeWS : null);
+    const targetWS =
+      allWorkspaces.find((w) => w.id === spaceID) ?? (activeWS?.id === spaceID ? activeWS : null);
 
     if (activeWS?.id === spaceID) {
+      if (this._state.activeLogicalWorkspaceID !== null) {
+        this._state = setActiveLogicalWorkspace(this._state, null);
+        this.adapter.persistState(this._state);
+      }
       if (showFeedback && targetDisplay) {
-        const title = targetWS ? this.displayNameForWorkspace(targetWS) : (customNameForSpace(this._state, spaceID) ?? "Workspace");
+        const title = targetWS
+          ? this.displayNameForWorkspace(targetWS)
+          : (customNameForSpace(this._state, spaceID) ?? "Workspace");
         this.adapter.flashToast?.(targetDisplay, title, "Already active");
       }
       return true;
     }
 
     const switched = this.adapter.switchToWorkspace?.(spaceID) ?? false;
-    if (switched && showFeedback && targetDisplay) {
+    if (!switched) return false;
+
+    if (this._state.activeLogicalWorkspaceID !== null) {
+      this._state = setActiveLogicalWorkspace(this._state, null);
+      this.adapter.persistState(this._state);
+    }
+
+    if (showFeedback && targetDisplay) {
       const title = targetWS
         ? this.displayNameForWorkspace(targetWS)
         : (customNameForSpace(this._state, spaceID) ?? "Workspace");
       const layout = resolveLayoutForWorkspace(this._state, targetDisplay.id, spaceID);
       this.adapter.flashToast?.(targetDisplay, title, layout.name);
     }
-    return switched;
+    return true;
   }
 
   get isGridEditorOpen(): boolean {

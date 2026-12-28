@@ -5,6 +5,7 @@ import {
   formatUpdateByteCount,
   formatUpdateProgressMessage,
   isAllowedLinuxDownloadURL,
+  parseSha256SumsText,
 } from "../src/index.js";
 
 describe("Linux UpdateChecker & Progress Formatting", () => {
@@ -36,6 +37,12 @@ describe("Linux UpdateChecker & Progress Formatting", () => {
         size: 122880,
         digest: `sha256:${validSha}`,
       },
+      {
+        name: "SHA256SUMS.txt",
+        browser_download_url:
+          "https://github.com/TesserGrid/tessergrid-linux/releases/download/v0.3.0/SHA256SUMS.txt",
+        size: 300,
+      },
     ],
   });
 
@@ -45,9 +52,15 @@ describe("Linux UpdateChecker & Progress Formatting", () => {
     if (gnome.kind === "available") {
       expect(gnome.release.canInstallDirectly).toBe(true);
       expect(gnome.release.downloadURL).toContain("gnome-extension.shell-extension.zip");
+      expect(gnome.release.assetName).toBe("TesserGrid-0.3.0-gnome-extension.shell-extension.zip");
       expect(gnome.release.expectedSHA256).toBe(validSha);
+      expect(gnome.release.sha256SumsURL).toContain("SHA256SUMS.txt");
       expect(gnome.release.assetSizeBytes).toBe(245760);
     }
+
+    const sumsSample = `${validSha}  TesserGrid-0.3.0-gnome-extension.shell-extension.zip\n`;
+    expect(parseSha256SumsText(sumsSample, "TesserGrid-0.3.0-gnome-extension.shell-extension.zip")).toBe(validSha);
+    expect(parseSha256SumsText(sumsSample, "missing.zip")).toBeNull();
 
     const kde = evaluateLinuxReleaseJson(releaseJson, "0.2.0", "kde");
     expect(kde.kind).toBe("available");

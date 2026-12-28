@@ -554,7 +554,15 @@ export function createKWinEngine(
     applyWorkspaceAppVisibility: (assignedAppIDs, hideOtherApps, excludedAppIDs) =>
       host.applyWorkspaceAppVisibility?.(assignedAppIDs, hideOtherApps, excludedAppIDs),
     persistState: (state) => host.saveWorkspaceStateJson(serializeWorkspaceStateJson(state)),
-    showDragOverlay: (overlay) => host.onOverlayChanged(buildOverlayViewModel(overlay, false)),
+    showDragOverlay: (overlay) =>
+      host.onOverlayChanged(
+        buildOverlayViewModel(
+          controller.state.settings.showWorkspaceNameInMenuBar
+            ? overlay
+            : { ...overlay, workspaceName: null },
+          false,
+        ),
+      ),
     hideOverlay: () => host.onOverlayChanged(null),
     flashSnapFeedback: (display, layout, target) => {
       host.onOverlayChanged(
@@ -566,7 +574,9 @@ export function createKWinEngine(
             isSweepSpanning: false,
             triggerModifier: "none",
             sweepModifierLabel: "Alt",
-            workspaceName: controller.activeWorkspaceDisplayName(display.id),
+            workspaceName: controller.state.settings.showWorkspaceNameInMenuBar
+              ? controller.activeWorkspaceDisplayName(display.id)
+              : null,
             isGridLocked: controller.state.settings.lockGridLayout,
           },
           true,
@@ -661,40 +671,47 @@ export function createKWinEngine(
           : current.settings.excludedAppIdentifiers;
 
       let spaceNames = current.spaceNames;
-      if (typeof cfg.spaceNamesJson === "string" && cfg.spaceNamesJson.trim().length > 0) {
-        try {
-          const parsed = JSON.parse(cfg.spaceNamesJson) as Record<string, unknown>;
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            const nextNames: Record<string, string> = {};
-            for (const [k, v] of Object.entries(parsed)) {
-              if (typeof v === "string" && v.trim().length > 0 && k.trim().length > 0) {
-                nextNames[k.trim()] = v.trim();
+      if (typeof cfg.spaceNamesJson === "string") {
+        const trimmed = cfg.spaceNamesJson.trim();
+        if (trimmed.length === 0) {
+          spaceNames = {};
+        } else {
+          try {
+            const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              const nextNames: Record<string, string> = {};
+              for (const [k, v] of Object.entries(parsed)) {
+                if (typeof v === "string" && v.trim().length > 0 && k.trim().length > 0) {
+                  nextNames[k.trim()] = v.trim();
+                }
               }
+              spaceNames = nextNames;
             }
-            spaceNames = nextNames;
+          } catch {
+            // Ignore malformed JSON in KConfig
           }
-        } catch {
-          // Ignore malformed JSON in KConfig
         }
       }
 
       let logicalWorkspaces = current.logicalWorkspaces;
-      if (
-        typeof cfg.logicalWorkspacesJson === "string" &&
-        cfg.logicalWorkspacesJson.trim().length > 0
-      ) {
-        try {
-          const parsed = JSON.parse(cfg.logicalWorkspacesJson) as unknown;
-          if (Array.isArray(parsed)) {
-            const decoded: LogicalWorkspace[] = [];
-            for (const item of parsed) {
-              const ws = decodeLogicalWorkspace(item);
-              if (ws) decoded.push(ws);
+      if (typeof cfg.logicalWorkspacesJson === "string") {
+        const trimmed = cfg.logicalWorkspacesJson.trim();
+        if (trimmed.length === 0) {
+          logicalWorkspaces = [];
+        } else {
+          try {
+            const parsed = JSON.parse(trimmed) as unknown;
+            if (Array.isArray(parsed)) {
+              const decoded: LogicalWorkspace[] = [];
+              for (const item of parsed) {
+                const ws = decodeLogicalWorkspace(item);
+                if (ws) decoded.push(ws);
+              }
+              logicalWorkspaces = decoded;
             }
-            logicalWorkspaces = decoded;
+          } catch {
+            // Ignore malformed JSON in KConfig
           }
-        } catch {
-          // Ignore malformed JSON in KConfig
         }
       }
 

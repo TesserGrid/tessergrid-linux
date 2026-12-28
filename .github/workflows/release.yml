@@ -54,6 +54,22 @@ jobs:
             const kdeMeta = JSON.parse(fs.readFileSync(kdeMetaPath, "utf8"));
             kdeMeta.KPlugin.Version = ver;
             fs.writeFileSync(kdeMetaPath, JSON.stringify(kdeMeta, null, 2) + "\n");
+
+            const kdeConfigPath = "packages/kwin-script/contents/ui/config.qml";
+            let kdeConfig = fs.readFileSync(kdeConfigPath, "utf8");
+            kdeConfig = kdeConfig.replace(
+              /property string currentVersion:\s*"[^"]+"/,
+              `property string currentVersion: "${ver}"`
+            );
+            fs.writeFileSync(kdeConfigPath, kdeConfig);
+
+            const x11CliPath = "packages/x11-daemon/src/cli.ts";
+            let x11Cli = fs.readFileSync(x11CliPath, "utf8");
+            x11Cli = x11Cli.replace(
+              /const CLI_VERSION = "[^"]+";/,
+              `const CLI_VERSION = "${ver}";`
+            );
+            fs.writeFileSync(x11CliPath, x11Cli);
           '
 
       - name: Install dependencies

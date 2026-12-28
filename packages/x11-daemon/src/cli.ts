@@ -4,9 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import {
   type GridDirection,
   LINUX_LATEST_RELEASE_API_URL,
+  MAX_UPDATE_DOWNLOAD_BYTES,
   TesserGridController,
   disambiguatedDisplayName,
   dragTriggerDisplayName,
@@ -19,6 +21,7 @@ import {
   getLayoutSummaryLabel,
   importLayoutsJson,
   logicalWorkspaceDisplayName,
+  parseSha256SumsText,
   pruneWorkspaceAssignments,
   regularTarget,
   singleCellSpan,
@@ -34,7 +37,7 @@ function isDirection(raw: string | undefined): raw is GridDirection {
   return raw === "left" || raw === "right" || raw === "up" || raw === "down";
 }
 
-export function runCli(argv: string[]): number | null {
+export async function runCli(argv: string[]): Promise<number> {
   const [command, arg1, arg2, arg3] = argv;
   const store = new NodePresetStore();
   const state = store.load();
@@ -325,12 +328,30 @@ export function runCli(argv: string[]): number | null {
 
     case "check-update":
     case "update": {
-      void runCliUpdate(command === "update").then((code) => process.exit(code));
-      return null;
+      return runCliUpdate(command === "update");
     }
 
     default:
       return printUsage();
+  }
+}
+
+async function resolveExpectedSha256(
+  expectedSHA256: string | null,
+  sha256SumsURL: string | null,
+  assetName: string | null,
+): Promise<string | null> {
+  if (expectedSHA256) return expectedSHA256;
+  if (!sha256SumsURL || !assetName) return null;
+  try {
+    const res = await fetch(sha256SumsURL, {
+      headers: { "User-Agent": `TesserGrid-X11/${CLI_VERSION}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) return null;
+    return parseSha256SumsText(await res.text(), assetName);
+  } catch {
+    return null;
   }
 }
 
@@ -341,6 +362,7 @@ async function runCliUpdate(installAndRelaunch: boolean): Promise<number> {
         Accept: "application/vnd.github+json",
         "User-Agent": `TesserGrid-X11/${CLI_VERSION}`,
       },
+      signal: AbortSignal.timeout(20_000),
     });
     if (!res.ok) {
       console.error(`GitHub returned HTTP ${res.status}.`);
@@ -366,6 +388,7 @@ async function runCliUpdate(installAndRelaunch: boolean): Promise<number> {
 
     const dlRes = await fetch(release.downloadURL, {
       headers: { "User-Agent": `TesserGrid-X11/${CLI_VERSION}` },
+      signal: AbortSignal.timeout(120_000),
     });
     if (!dlRes.ok || !dlRes.body) {
       console.error(`Download failed with HTTP ${dlRes.status}.`);
@@ -373,54 +396,94 @@ async function runCliUpdate(installAndRelaunch: boolean): Promise<number> {
     }
 
     const headerLen = Number(dlRes.headers.get("content-length") ?? 0);
+    if (headerLen > MAX_UPDATE_DOWNLOAD_BYTES) {
+      console.error("Update download exceeded the 100 MB safety limit.");
+      return 1;
+    }
     const totalBytes = headerLen > 0 ? headerLen : release.assetSizeBytes;
-    const chunks: Uint8Array[] = [];
-    const hash = crypto.createHash("sha256");
-    let downloaded = 0;
-
-    for await (const chunk of dlRes.body as AsyncIterable<Uint8Array>) {
-      chunks.push(chunk);
-      hash.update(chunk);
-      downloaded += chunk.length;
-      const progress = totalBytes ? Math.min(1, downloaded / totalBytes) : null;
-      const barWidth = 24;
-      const filled = progress !== null ? Math.round(progress * barWidth) : 0;
-      const bar =
-        progress !== null
-          ? `[${"█".repeat(filled)}${"░".repeat(barWidth - filled)}] `
-          : "";
-      const msg = formatUpdateProgressMessage({
-        kind: "downloading",
-        release,
-        progress,
-        downloadedBytes: downloaded,
-        totalBytes,
-      });
-      process.stdout.write(`\r${bar}${msg}`);
-    }
-    process.stdout.write("\n");
-
-    console.log(formatUpdateProgressMessage({ kind: "installing", release }));
-    if (release.expectedSHA256) {
-      const actual = hash.digest("hex").toLowerCase();
-      if (actual !== release.expectedSHA256.toLowerCase()) {
-        console.error("Downloaded update failed SHA-256 checksum verification.");
-        return 1;
-      }
-    }
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tessergrid-x11-update-"));
     try {
       const archivePath = path.join(tmpDir, "update.tar.gz");
-      fs.writeFileSync(archivePath, Buffer.concat(chunks));
+      const outFd = fs.openSync(archivePath, "w", 0o600);
+      const hash = crypto.createHash("sha256");
+      let downloaded = 0;
+      const isTTY = Boolean(process.stdout.isTTY);
+      let lastPrintedPct = -1;
+
+      try {
+        for await (const chunk of dlRes.body as AsyncIterable<Uint8Array>) {
+          downloaded += chunk.length;
+          if (downloaded > MAX_UPDATE_DOWNLOAD_BYTES) {
+            throw new Error("Update download exceeded the 100 MB safety limit.");
+          }
+          fs.writeSync(outFd, chunk);
+          hash.update(chunk);
+
+          const progress = totalBytes ? Math.min(1, downloaded / totalBytes) : null;
+          const msg = formatUpdateProgressMessage({
+            kind: "downloading",
+            release,
+            progress,
+            downloadedBytes: downloaded,
+            totalBytes,
+          });
+          if (isTTY) {
+            const barWidth = 24;
+            const filled = progress !== null ? Math.round(progress * barWidth) : 0;
+            const bar =
+              progress !== null
+                ? `[${"█".repeat(filled)}${"░".repeat(barWidth - filled)}] `
+                : "";
+            process.stdout.write(`\r\x1b[K${bar}${msg}`);
+          } else {
+            const pct = progress !== null ? Math.floor((progress * 100) / 25) * 25 : -1;
+            if (pct >= 0 && pct !== lastPrintedPct) {
+              lastPrintedPct = pct;
+              console.log(msg);
+            }
+          }
+        }
+        if (isTTY) process.stdout.write("\n");
+      } finally {
+        fs.closeSync(outFd);
+      }
+
+      console.log(formatUpdateProgressMessage({ kind: "installing", release }));
+      const expectedSha = await resolveExpectedSha256(
+        release.expectedSHA256,
+        release.sha256SumsURL,
+        release.assetName,
+      );
+      if (!expectedSha) {
+        console.error("Update SHA-256 checksum unavailable; aborting install for safety.");
+        return 1;
+      }
+      const actualSha = hash.digest("hex").toLowerCase();
+      if (actualSha !== expectedSha.toLowerCase()) {
+        console.error("Downloaded update failed SHA-256 checksum verification.");
+        return 1;
+      }
+
       execFileSync("tar", ["-xzf", archivePath, "-C", tmpDir]);
       const extractedBin = path.join(tmpDir, "tessergrid-x11.mjs");
-      const currentScript = process.argv[1];
-      if (fs.existsSync(extractedBin) && currentScript && fs.existsSync(currentScript)) {
-        fs.copyFileSync(extractedBin, currentScript);
-        fs.chmodSync(currentScript, 0o755);
+      const rawScript = process.argv[1];
+      const targetScript = rawScript && fs.existsSync(rawScript) ? fs.realpathSync(rawScript) : null;
+      if (!fs.existsSync(extractedBin) || !targetScript) {
+        console.error("Could not locate extracted tessergrid-x11 binary or target install path.");
+        return 1;
       }
-      console.log(formatUpdateProgressMessage({ kind: "relaunching", release }));
+
+      // Atomic replacement in target directory
+      const stagedPath = path.join(
+        path.dirname(targetScript),
+        `.tessergrid-x11.update-${process.pid}.mjs`,
+      );
+      fs.copyFileSync(extractedBin, stagedPath);
+      fs.chmodSync(stagedPath, 0o755);
+      fs.renameSync(stagedPath, targetScript);
+
+      console.log(`Updated TesserGrid X11 CLI to ${release.tagName}.`);
       return 0;
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -472,9 +535,18 @@ Commands:
   return 1;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const code = runCli(process.argv.slice(2));
-  if (code !== null) {
-    process.exit(code);
+function isMainModule(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(entry)).href;
+  } catch {
+    return import.meta.url === pathToFileURL(path.resolve(entry)).href;
   }
+}
+
+if (isMainModule()) {
+  void runCli(process.argv.slice(2)).then((code) => {
+    process.exit(code);
+  });
 }

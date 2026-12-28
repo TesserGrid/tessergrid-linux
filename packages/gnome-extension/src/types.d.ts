@@ -14,6 +14,10 @@ declare module "gi://GLib" {
     export function timeout_add(priority: number, intervalMs: number, cb: () => boolean): number;
     export const Source: { remove(id: number): boolean };
     export function get_tmp_dir(): string;
+    export function get_user_cache_dir(): string;
+    export function mkdir_with_parents(pathname: string, mode: number): number;
+    export function unlink(filename: string): number;
+    export function markup_escape_text(text: string, length: number): string;
     export function file_set_contents(filename: string, contents: Uint8Array): boolean;
     export const ChecksumType: { SHA256: number };
     export class Checksum {
@@ -29,7 +33,7 @@ declare module "gi://GLib" {
   export default GLib;
 }
 
-declare module "gi://Soup" {
+declare module "gi://Soup?version=3.0" {
   namespace Soup {
     export interface MessageHeaders {
       append(name: string, value: string): void;
@@ -46,14 +50,14 @@ declare module "gi://Soup" {
       send_async(
         msg: Message,
         ioPriority: number,
-        cancellable: null,
+        cancellable: import("gi://Gio").default.Cancellable | null,
         cb: (source: Session, res: unknown) => void,
       ): void;
       send_finish(res: unknown): import("gi://Gio").default.InputStream;
       send_and_read_async(
         msg: Message,
         ioPriority: number,
-        cancellable: null,
+        cancellable: import("gi://Gio").default.Cancellable | null,
         cb: (source: Session, res: unknown) => void,
       ): void;
       send_and_read_finish(res: unknown): import("gi://GLib").default.Bytes;
@@ -64,24 +68,46 @@ declare module "gi://Soup" {
 
 declare module "gi://Gio" {
   namespace Gio {
+    export class Cancellable {
+      constructor();
+      cancel(): void;
+      is_cancelled(): boolean;
+    }
     export interface InputStream {
       read_bytes_async(
         count: number,
         ioPriority: number,
-        cancellable: null,
+        cancellable: Cancellable | null,
         cb: (source: InputStream, res: unknown) => void,
       ): void;
       read_bytes_finish(res: unknown): import("gi://GLib").default.Bytes;
-      close(cancellable: null): boolean;
+      close(cancellable: Cancellable | null): boolean;
+    }
+    export interface OutputStream {
+      write_bytes_async(
+        bytes: import("gi://GLib").default.Bytes,
+        ioPriority: number,
+        cancellable: Cancellable | null,
+        cb: (source: OutputStream, res: unknown) => void,
+      ): void;
+      write_bytes_finish(res: unknown): number;
+      close(cancellable: Cancellable | null): boolean;
     }
     export const SubprocessFlags: { NONE: number; STDERR_PIPE: number; STDOUT_PIPE: number };
     export class Subprocess {
       static new(argv: string[], flags: number): Subprocess;
       wait_check_async(
-        cancellable: null,
+        cancellable: Cancellable | null,
         cb: (source: Subprocess, res: unknown) => void,
       ): void;
       wait_check_finish(res: unknown): boolean;
+      communicate_utf8_async(
+        stdinBuf: string | null,
+        cancellable: Cancellable | null,
+        cb: (source: Subprocess, res: unknown) => void,
+      ): void;
+      communicate_utf8_finish(res: unknown): [boolean, string | null, string | null];
+      get_successful(): boolean;
     }
     export interface GioSettings {
       get_string(key: string): string;
@@ -93,16 +119,22 @@ declare module "gi://Gio" {
     }
     export interface GioFile {
       get_path(): string | null;
-      load_contents(cancellable: null): [boolean, Uint8Array, string];
+      load_contents(cancellable: Cancellable | null): [boolean, Uint8Array, string];
       replace_contents(
         contents: Uint8Array,
         etag: string | null,
         makeBackup: boolean,
         flags: number,
-        cancellable: null,
+        cancellable: Cancellable | null,
       ): [boolean, string];
+      replace(
+        etag: string | null,
+        makeBackup: boolean,
+        flags: number,
+        cancellable: Cancellable | null,
+      ): OutputStream;
     }
-    export const FileCreateFlags: { REPLACE_DESTINATION: number };
+    export const FileCreateFlags: { PRIVATE: number; REPLACE_DESTINATION: number };
     export const File: { new_for_path(path: string): GioFile };
     export const AppInfo: {
       launch_default_for_uri(uri: string, context: null): boolean;
@@ -301,6 +333,17 @@ declare module "gi://Gtk" {
   namespace Gtk {
     export const Align: { CENTER: number; START: number; END: number; FILL: number };
     export const Orientation: { HORIZONTAL: number; VERTICAL: number };
+    export const AccessibleProperty: {
+      LABEL: number;
+      DESCRIPTION: number;
+    };
+    export const AccessibleAnnouncementPriority:
+      | {
+          LOW: number;
+          MEDIUM: number;
+          HIGH: number;
+        }
+      | undefined;
     export class StringList {
       static new(strings: string[]): StringList;
     }
@@ -319,13 +362,16 @@ declare module "gi://Gtk" {
         icon_name?: string;
         tooltip_text?: string;
         valign?: number;
+        halign?: number;
         css_classes?: string[];
         sensitive?: boolean;
       });
       sensitive: boolean;
+      visible: boolean;
       tooltip_text: string;
       connect(signal: string, cb: () => void): number;
       set_label(label: string): void;
+      update_property(props: number[], values: unknown[]): void;
     }
     export class Box {
       constructor(opts?: {
@@ -352,6 +398,14 @@ declare module "gi://Gtk" {
       constructor(opts?: { hexpand?: boolean; show_text?: boolean });
       fraction: number;
       pulse(): void;
+      update_property(props: number[], values: unknown[]): void;
+    }
+    export class EventControllerKey {
+      constructor();
+      connect(
+        signal: "key-pressed",
+        cb: (controller: EventControllerKey, keyval: number, keycode: number, state: number) => boolean,
+      ): number;
     }
     export class Window {
       constructor(opts?: {
@@ -366,6 +420,9 @@ declare module "gi://Gtk" {
       present(): void;
       close(): void;
       destroy(): void;
+      add_controller(controller: unknown): void;
+      connect(signal: string, cb: (...args: unknown[]) => unknown): number;
+      announce?(message: string, priority: number): void;
     }
     export interface CairoContext {
       setSourceRGBA(r: number, g: number, b: number, a: number): void;
@@ -430,6 +487,8 @@ declare module "gi://Adw" {
     export interface AdwPreferencesWindow {
       add(page: unknown): void;
       add_toast(toast: unknown): void;
+      connect(signal: string, cb: (...args: unknown[]) => unknown): number;
+      announce?(message: string, priority: number): void;
     }
     export class PreferencesPage {
       constructor(opts: { title: string; icon_name?: string });
@@ -477,11 +536,13 @@ declare module "gi://Adw" {
       set_title(text: string): void;
     }
     export class EntryRow {
-      constructor(opts: { title: string; text?: string });
+      constructor(opts: { title: string; text?: string; show_apply_button?: boolean });
       text: string;
+      show_apply_button: boolean;
       add_prefix(widget: unknown): void;
       add_suffix(widget: unknown): void;
       connect(signal: string, cb: () => void): number;
+      update_property(props: number[], values: unknown[]): void;
     }
     export class Toast {
       constructor(opts: { title: string; timeout?: number });
@@ -535,10 +596,11 @@ declare module "resource:///org/gnome/shell/ui/main.js" {
 
 declare module "resource:///org/gnome/shell/ui/panelMenu.js" {
   export class Button {
+    accessible_name: string;
     readonly menu: {
       removeAll(): void;
       addMenuItem(item: unknown): void;
-      connect(signal: string, cb: () => void): number;
+      connect(signal: string, cb: (...args: unknown[]) => void): number;
       disconnect(id: number): void;
     };
     constructor(menuAlignment: number, nameText: string, dontCreateMenu?: boolean);

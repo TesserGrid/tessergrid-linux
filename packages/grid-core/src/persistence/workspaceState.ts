@@ -419,6 +419,16 @@ export function unusedWorkspaceAssignmentCount(
       count += 1;
     }
   }
+  for (const spaceID of Object.keys(state.spaceNames)) {
+    if (!knownSpaceIDs.has(spaceID)) {
+      count += 1;
+    }
+  }
+  for (const spaceID of Object.keys(state.spaceShortcuts)) {
+    if (!knownSpaceIDs.has(spaceID)) {
+      count += 1;
+    }
+  }
   return count;
 }
 
@@ -428,13 +438,13 @@ export function pruneWorkspaceAssignments(
 ): { state: WorkspaceState; removed: number } {
   if (keepingSpaceIDs.size === 0) return { state, removed: 0 };
   const next: Record<string, string> = {};
-  let removed = 0;
+  let removedAssignments = 0;
   for (const [key, layoutID] of Object.entries(state.workspaceAssignments)) {
     const spaceID = extractSpaceIDFromWorkspaceKey(key);
     if (spaceID && keepingSpaceIDs.has(spaceID)) {
       next[key] = layoutID;
     } else {
-      removed += 1;
+      removedAssignments += 1;
     }
   }
 
@@ -458,17 +468,18 @@ export function pruneWorkspaceAssignments(
     }
   }
 
-  const changed = removed > 0 || prunedNames > 0 || prunedShortcuts > 0;
+  const totalRemoved = removedAssignments + prunedNames + prunedShortcuts;
   return {
-    state: changed
-      ? {
-          ...state,
-          workspaceAssignments: next,
-          spaceNames: nextSpaceNames,
-          spaceShortcuts: nextSpaceShortcuts,
-        }
-      : state,
-    removed,
+    state:
+      totalRemoved > 0
+        ? {
+            ...state,
+            workspaceAssignments: next,
+            spaceNames: nextSpaceNames,
+            spaceShortcuts: nextSpaceShortcuts,
+          }
+        : state,
+    removed: totalRemoved,
   };
 }
 

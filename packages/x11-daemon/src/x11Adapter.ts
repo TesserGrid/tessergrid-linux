@@ -137,10 +137,20 @@ export class X11CompositorAdapter implements CompositorAdapter {
   ): void {
     const listRaw = runCmd("wmctrl", ["-lx"]);
     if (!listRaw) return;
-    const assignedLower = new Set(Array.from(assignedAppIDs, (id) => id.trim().toLowerCase()));
-    const excludedLower = new Set(Array.from(excludedAppIDs, (id) => id.trim().toLowerCase()));
+    const assignedLower = new Set(
+      Array.from(assignedAppIDs, (id) => id.trim().toLowerCase()).filter(Boolean),
+    );
+    const excludedLower = new Set(
+      Array.from(excludedAppIDs, (id) => id.trim().toLowerCase()).filter(Boolean),
+    );
+    if (assignedLower.size === 0) return;
 
-    let firstActivated = false;
+    const currentDeskRaw = runCmd("xprop", ["-root", "_NET_CURRENT_DESKTOP"]);
+    const currentDesktop = currentDeskRaw ? parseXpropCardinal(currentDeskRaw) : null;
+
+    const assignedWindows: Array<{ winID: string; desktop: number }> = [];
+    const toMinimize: string[] = [];
+
     for (const line of listRaw.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
@@ -159,14 +169,36 @@ export class X11CompositorAdapter implements CompositorAdapter {
         set.has(wmClassRaw.toLowerCase()) || classTokens.some((t) => set.has(t));
 
       if (matches(assignedLower)) {
-        runCmd("wmctrl", ["-i", "-r", winID, "-b", "remove,hidden"]);
-        if (!firstActivated) {
-          runCmd("wmctrl", ["-i", "-a", winID]);
-          firstActivated = true;
-        }
+        assignedWindows.push({ winID, desktop });
       } else if (hideOtherApps && !matches(excludedLower)) {
-        runCmd("xdotool", ["windowminimize", winID]);
+        toMinimize.push(winID);
       }
+    }
+
+    // Never minimize every window on screen if zero assigned windows exist
+    if (assignedWindows.length === 0) return;
+
+    // Prefer activating an assigned window on the current desktop first
+    assignedWindows.sort((a, b) => {
+      const aOnCur = currentDesktop !== null && a.desktop === currentDesktop ? 0 : 1;
+      const bOnCur = currentDesktop !== null && b.desktop === currentDesktop ? 0 : 1;
+      return aOnCur - bOnCur;
+    });
+
+    for (let i = 0; i < assignedWindows.length; i += 1) {
+      const winID = assignedWindows[i]!.winID;
+      runCmd("wmctrl", ["-i", "-r", winID, "-b", "remove,hidden"]);
+      if (i === 0) {
+        runCmd("wmctrl", ["-i", "-a", winID]);
+      }
+    }
+
+    if (toMinimize.length > 0) {
+      const xdotoolArgs: string[] = [];
+      for (const winID of toMinimize) {
+        xdotoolArgs.push("windowminimize", winID);
+      }
+      runCmd("xdotool", xdotoolArgs);
     }
   }
 

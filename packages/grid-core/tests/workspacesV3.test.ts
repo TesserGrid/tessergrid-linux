@@ -85,8 +85,9 @@ describe("Schema v3: Hybrid App Workspaces, Custom Desktop Names & Multi-Monitor
       expect(reloaded.activeLogicalWorkspaceID).toBe(work.id);
       expect(reloaded.settings.showWorkspaceNameInMenuBar).toBe(true);
 
-      // Pruning removes stale spaceShortcuts and stale spaceNames
+      // Pruning removes stale spaceShortcuts and stale spaceNames and counts them
       const pruned = pruneWorkspaceAssignments(reloaded, new Set(["SPACE-1"]));
+      expect(pruned.removed).toBe(1);
       reloaded = pruned.state;
       expect(shortcutForSpace(reloaded, "SPACE-1")).toEqual(alt1);
       expect(shortcutForSpace(reloaded, "SPACE-STALE")).toBeNull();
@@ -271,10 +272,14 @@ describe("Schema v3: Hybrid App Workspaces, Custom Desktop Names & Multi-Monitor
     expect(toasts[toasts.length - 1]?.title).toBe("Deep Work");
     expect(toasts[toasts.length - 1]?.subtitle).toContain("2 apps");
 
+    // Failed switch to nonexistent desktop preserves active App Workspace
+    expect(controller.switchToDesktopWorkspace("workspace-missing", false)).toBe(false);
+    expect(controller.activeLogicalWorkspace?.id).toBe(work.id);
+
     // Switching to native Desktop clears active App Workspace and invokes compositor switch
     expect(controller.switchToDesktopWorkspace("workspace-1", true)).toBe(true);
     expect(controller.activeLogicalWorkspace).toBeNull();
-    expect(switchedTo).toEqual(["workspace-1"]);
+    expect(switchedTo).toEqual(["workspace-missing", "workspace-1"]);
     // Both monitors now show workspace-1 -> deduplicated to single "Docs"
     expect(controller.menuBarWorkspaceLabel()).toBe("Docs");
 

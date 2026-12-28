@@ -110,7 +110,7 @@ describe("X11 EWMH & XRandR parsers", () => {
     ).toEqual({ x: 0, y: 0, width: 1, height: 1 });
   });
 
-  it("executes X11 CLI config commands (list-layouts, toggle-lock, export/import, reset-options/grids, usage) without X server", () => {
+  it("executes X11 CLI config commands (list-layouts, toggle-lock, export/import, reset-options/grids, usage) without X server", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tessergrid-x11-cli-"));
     const prevXdg = process.env.XDG_CONFIG_HOME;
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -119,28 +119,28 @@ describe("X11 EWMH & XRandR parsers", () => {
     try {
       process.env.XDG_CONFIG_HOME = tmpDir;
 
-      expect(runCli([])).toBe(1);
-      expect(runCli(["move", "diagonal"])).toBe(1);
-      expect(runCli(["snap", "0", "1"])).toBe(1);
+      expect(await runCli([])).toBe(1);
+      expect(await runCli(["move", "diagonal"])).toBe(1);
+      expect(await runCli(["snap", "0", "1"])).toBe(1);
 
-      expect(runCli(["list-layouts"])).toBe(0);
+      expect(await runCli(["list-layouts"])).toBe(0);
       expect(logSpy).toHaveBeenCalledWith("Default Grids:");
 
-      expect(runCli(["toggle-lock"])).toBe(0);
+      expect(await runCli(["toggle-lock"])).toBe(0);
       expect(logSpy).toHaveBeenCalledWith("Grid Layout Locked");
-      expect(runCli(["toggle-lock"])).toBe(0);
+      expect(await runCli(["toggle-lock"])).toBe(0);
       expect(logSpy).toHaveBeenCalledWith("Grid Layout Unlocked");
 
       const exportPath = path.join(tmpDir, "exported.json");
-      expect(runCli(["export", exportPath])).toBe(0);
+      expect(await runCli(["export", exportPath])).toBe(0);
       expect(fs.existsSync(exportPath)).toBe(true);
-      expect(runCli(["import", exportPath])).toBe(0);
+      expect(await runCli(["import", exportPath])).toBe(0);
 
-      expect(runCli(["select-layout", "Does Not Exist"])).toBe(1);
+      expect(await runCli(["select-layout", "Does Not Exist"])).toBe(1);
       expect(errSpy).toHaveBeenCalled();
 
-      expect(runCli(["reset-options"])).toBe(0);
-      expect(runCli(["reset-grids"])).toBe(0);
+      expect(await runCli(["reset-options"])).toBe(0);
+      expect(await runCli(["reset-grids"])).toBe(0);
     } finally {
       logSpy.mockRestore();
       errSpy.mockRestore();

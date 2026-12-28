@@ -14,7 +14,11 @@ All notable changes to **TesserGrid for Linux** will be documented in this file.
   - **KDE Plasma 6**: KWin `ShortcutHandler` slots for App Workspaces (1–8), Clear Active Workspace, and Desktops (1–8), KConfig workspace overrides, custom desktop names in overlay/editor HUDs, and window focus/minimize switching.
   - **X11 CLI (`tessergrid-x11`)**: Added `list-workspaces`, `create-workspace`, `switch-workspace`, `clear-workspace`, `delete-workspace`, `rename-desktop`, and `switch-desktop` commands.
 - **In-App Updates with Progress Popup**: Added on-demand GitHub Releases update checking and **Install & Relaunch** with a dedicated download progress popup (live progress bar, byte/percentage status, SHA-256 verification, and a **Relaunching TesserGrid…** stage) across GNOME Shell Preferences, KDE Plasma 6 config, and the `tessergrid-x11` CLI (`check-update` / `update`).
-- **Schema v3 Persistence & Test Coverage**: Persisted custom Desktop names, Desktop shortcuts, App Workspaces, and indicator preferences with backwards-compatible v1/v2 JSON migration, verbatim macOS v0.2.0 JSON interop, safe layout deletion, stale workspace pruning, cross-shortcut conflict deduplication, and expanded Vitest suites.
+- **Schema v3 Persistence & Test Coverage**: Persisted custom Desktop names, Desktop shortcuts, App Workspaces, and indicator preferences with backwards-compatible v1/v2 JSON migration, verbatim macOS v0.2.0 JSON interop, safe layout deletion, stale workspace pruning, cross-shortcut conflict deduplication, and expanded Vitest suites (82 passing tests).
+
+### Improved & Hardened
+- **GNOME Performance, Memory & Accessibility**: Fixed `MetaWindow` reference leaks on `unmanaged`, deduplicated `runtime-context` dconf writes, diffed dynamic keybinding slots, deferred menu rebuilds until opened, pinned `gi://Soup?version=3.0`, escaped dynamic Pango markup, switched shortcut rows to `apply`-only commits with full GSettings sync, streamed update downloads to a private cache file with cancel support and mandatory SHA-256 verification (`SHA256SUMS.txt` fallback), and added accessible labels/descriptions.
+- **KDE Plasma 6 & X11 CLI Hardening**: Added real semver release checking and verified package handoff in `config.qml`, gated HUD workspace names on `showWorkspaceNameInMenuBar`, matched both `resourceClass`/`desktopFileName` and `gtk_application_id`/`wm_class`, streamed X11 CLI updates with timeouts/size caps/atomic rename and mandatory SHA-256 checks, and stamped KDE/X11 versions during release builds.
 
 ## [0.1.1] - 2026-12-26
 

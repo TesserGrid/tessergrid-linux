@@ -98,7 +98,10 @@ export default class TesserGridExtension extends Extension {
   private panelWorkspaceLabel: St.Label | null = null;
 
   private readonly windowRefs = new Map<string, Meta.MetaWindow>();
-  private readonly registeredDynamicKeybindings = new Set<string>();
+  private readonly windowUnmanagedSignals = new Map<string, number>();
+  private readonly activeDynamicBindingSpecs = new Map<string, string>();
+  private lastPublishedRuntimeContext = "";
+  private isMenuOpen = false;
   private lastFocusedWindow: Meta.MetaWindow | null = null;
   private focusWindowSignalID: number | null = null;
   private grabBeginSignalID: number | null = null;
@@ -288,7 +291,20 @@ export default class TesserGridExtension extends Extension {
     this.indicator?.destroy();
     this.indicator = null;
     this.panelWorkspaceLabel = null;
+    this.isMenuOpen = false;
+    this.lastPublishedRuntimeContext = "";
 
+    for (const [id, sigID] of this.windowUnmanagedSignals.entries()) {
+      const win = this.windowRefs.get(id);
+      if (win) {
+        try {
+          win.disconnect(sigID);
+        } catch {
+          // Window already finalized
+        }
+      }
+    }
+    this.windowUnmanagedSignals.clear();
     this.windowRefs.clear();
     this.lastFocusedWindow = null;
     this.activeGrabWindow = null;
@@ -381,34 +397,55 @@ export default class TesserGridExtension extends Extension {
     hideOtherApps: boolean,
     excludedAppIDs: ReadonlySet<string>,
   ): void {
-    const assignedLower = new Set(Array.from(assignedAppIDs, (id) => id.trim().toLowerCase()));
-    const excludedLower = new Set(Array.from(excludedAppIDs, (id) => id.trim().toLowerCase()));
-    const now = global.get_current_time();
-    let firstActivated = false;
+    const assignedLower = new Set(
+      Array.from(assignedAppIDs, (id) => id.trim().toLowerCase()).filter(Boolean),
+    );
+    const excludedLower = new Set(
+      Array.from(excludedAppIDs, (id) => id.trim().toLowerCase()).filter(Boolean),
+    );
+    if (assignedLower.size === 0) return;
+
+    const assignedWindows: Meta.MetaWindow[] = [];
+    const otherWindows: Meta.MetaWindow[] = [];
 
     for (const actor of global.get_window_actors()) {
       const win = actor.meta_window;
       if (!win) continue;
       if (win.get_window_type() !== Meta.WindowType.NORMAL) continue;
-      const appID = (win.get_gtk_application_id() || win.get_wm_class() || "").trim().toLowerCase();
-      if (!appID) continue;
 
-      if (assignedLower.has(appID)) {
-        try {
-          win.unminimize();
-          if (!firstActivated) {
-            win.activate(now);
-            firstActivated = true;
-          }
-        } catch {
-          // Ignore protected/closing window
+      const candidates = [win.get_gtk_application_id(), win.get_wm_class()]
+        .map((value) => (value ?? "").trim().toLowerCase())
+        .filter(Boolean);
+      if (candidates.length === 0) continue;
+
+      if (candidates.some((id) => assignedLower.has(id))) {
+        assignedWindows.push(win);
+      } else if (hideOtherApps && !candidates.some((id) => excludedLower.has(id))) {
+        otherWindows.push(win);
+      }
+    }
+
+    // Never minimize every window on screen if none of the workspace's assigned apps are running.
+    if (assignedWindows.length === 0) return;
+
+    const now = global.get_current_time();
+    for (let i = 0; i < assignedWindows.length; i += 1) {
+      const win = assignedWindows[i]!;
+      try {
+        win.unminimize();
+        if (i === 0) {
+          win.activate(now);
         }
-      } else if (hideOtherApps && !excludedLower.has(appID)) {
-        try {
-          win.minimize();
-        } catch {
-          // Ignore protected/closing window
-        }
+      } catch {
+        // Ignore protected/closing window
+      }
+    }
+
+    for (const win of otherWindows) {
+      try {
+        win.minimize();
+      } catch {
+        // Ignore protected/closing window
       }
     }
   }
@@ -516,6 +553,8 @@ export default class TesserGridExtension extends Extension {
         workspaces,
         runningApps: Array.from(runningAppSet).sort((a, b) => a.localeCompare(b)),
       });
+      if (payload === this.lastPublishedRuntimeContext) return;
+      this.lastPublishedRuntimeContext = payload;
       this.settings.set_string("runtime-context", payload);
     } catch {
       // Non-fatal if schema hasn't been recompiled yet
@@ -582,7 +621,22 @@ export default class TesserGridExtension extends Extension {
       return null;
     }
     const id = String(win.get_id());
-    this.windowRefs.set(id, win);
+    if (!this.windowRefs.has(id)) {
+      this.windowRefs.set(id, win);
+      try {
+        const sigID = win.connect("unmanaged", () => {
+          this.windowRefs.delete(id);
+          this.windowUnmanagedSignals.delete(id);
+          if (this.lastFocusedWindow === win) {
+            this.lastFocusedWindow = null;
+          }
+          this.controller?.onWindowClosed(id);
+        });
+        this.windowUnmanagedSignals.set(id, sigID);
+      } catch {
+        // Ignore if window already unmanaged
+      }
+    }
     const r = win.get_frame_rect();
     return {
       id,
@@ -707,19 +761,18 @@ export default class TesserGridExtension extends Extension {
   }
 
   private clearDynamicKeybindings(): void {
-    for (const key of this.registeredDynamicKeybindings) {
+    for (const key of this.activeDynamicBindingSpecs.keys()) {
       try {
         Main.wm.removeKeybinding(key);
       } catch {
         // Ignore already removed
       }
     }
-    this.registeredDynamicKeybindings.clear();
+    this.activeDynamicBindingSpecs.clear();
   }
 
   private syncDynamicKeybindings(): void {
     if (!this.settings || !this.controller) return;
-    this.clearDynamicKeybindings();
 
     const state = this.controller.state;
     const workspaceEntries = state.logicalWorkspaces
@@ -727,55 +780,69 @@ export default class TesserGridExtension extends Extension {
       .slice(0, DYNAMIC_SHORTCUT_SLOTS);
     const spaceEntries = Object.entries(state.spaceShortcuts).slice(0, DYNAMIC_SHORTCUT_SLOTS);
 
+    const desired = new Map<
+      string,
+      { spec: string; accel: string; handler: () => void }
+    >();
+    for (let i = 0; i < DYNAMIC_SHORTCUT_SLOTS; i += 1) {
+      const ws = workspaceEntries[i];
+      if (ws?.shortcut) {
+        const accel = toGtkAccelerator(ws.shortcut);
+        const targetID = ws.id;
+        desired.set(`workspace-shortcut-${i}`, {
+          spec: `ws:${targetID}|${accel}`,
+          accel,
+          handler: () => {
+            this.controller?.activateLogicalWorkspace(targetID, true);
+            this.updatePanelWorkspaceLabel();
+          },
+        });
+      }
+
+      const sp = spaceEntries[i];
+      if (sp) {
+        const [spaceID, binding] = sp;
+        const accel = toGtkAccelerator(binding);
+        desired.set(`desktop-shortcut-${i}`, {
+          spec: `sp:${spaceID}|${accel}`,
+          accel,
+          handler: () => {
+            this.controller?.switchToDesktopWorkspace(spaceID, true);
+            this.updatePanelWorkspaceLabel();
+          },
+        });
+      }
+    }
+
     this.isPersistingSelf = true;
     try {
       for (let i = 0; i < DYNAMIC_SHORTCUT_SLOTS; i += 1) {
-        const wsKey = `workspace-shortcut-${i}`;
-        const ws = workspaceEntries[i];
-        try {
-          if (ws?.shortcut) {
-            this.settings.set_strv(wsKey, [toGtkAccelerator(ws.shortcut)]);
-            const targetID = ws.id;
-            Main.wm.addKeybinding(
-              wsKey,
-              this.settings,
-              Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
-              Shell.ActionMode.NORMAL,
-              () => {
-                this.controller?.activateLogicalWorkspace(targetID, true);
-                this.updatePanelWorkspaceLabel();
-              },
-            );
-            this.registeredDynamicKeybindings.add(wsKey);
-          } else {
-            this.settings.set_strv(wsKey, []);
-          }
-        } catch {
-          // Schema might not be recompiled yet
-        }
+        for (const slotKey of [`workspace-shortcut-${i}`, `desktop-shortcut-${i}`]) {
+          const next = desired.get(slotKey);
+          const prevSpec = this.activeDynamicBindingSpecs.get(slotKey);
+          if (next?.spec === prevSpec) continue;
 
-        const spKey = `desktop-shortcut-${i}`;
-        const sp = spaceEntries[i];
-        try {
-          if (sp) {
-            const [spaceID, binding] = sp;
-            this.settings.set_strv(spKey, [toGtkAccelerator(binding)]);
-            Main.wm.addKeybinding(
-              spKey,
-              this.settings,
-              Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
-              Shell.ActionMode.NORMAL,
-              () => {
-                this.controller?.switchToDesktopWorkspace(spaceID, true);
-                this.updatePanelWorkspaceLabel();
-              },
-            );
-            this.registeredDynamicKeybindings.add(spKey);
-          } else {
-            this.settings.set_strv(spKey, []);
+          try {
+            if (prevSpec !== undefined) {
+              Main.wm.removeKeybinding(slotKey);
+              this.activeDynamicBindingSpecs.delete(slotKey);
+            }
+            if (next) {
+              this.settings.set_strv(slotKey, [next.accel]);
+              Main.wm.addKeybinding(
+                slotKey,
+                this.settings,
+                Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+                Shell.ActionMode.NORMAL,
+                next.handler,
+              );
+              this.activeDynamicBindingSpecs.set(slotKey, next.spec);
+            } else if (this.settings.get_strv(slotKey).length > 0) {
+              this.settings.set_strv(slotKey, []);
+            }
+          } catch {
+            // Schema might not be recompiled yet
           }
-        } catch {
-          // Schema might not be recompiled yet
         }
       }
     } finally {
@@ -804,16 +871,16 @@ export default class TesserGridExtension extends Extension {
     indicator.add_child(box);
 
     indicator.menu.connect("open-state-changed", (_menu?: unknown, isOpen?: unknown) => {
-      if (isOpen) {
+      this.isMenuOpen = Boolean(isOpen);
+      if (this.isMenuOpen) {
         this.publishRuntimeContext();
-        this.rebuildMenu();
+        this.rebuildMenu(true);
       }
     });
     Main.panel.addToStatusArea(this.metadata.uuid, indicator);
     this.indicator = indicator;
     this.panelWorkspaceLabel = label;
     this.updatePanelWorkspaceLabel();
-    this.rebuildMenu();
   }
 
   private updatePanelWorkspaceLabel(): void {
@@ -821,20 +888,32 @@ export default class TesserGridExtension extends Extension {
     if (!this.controller.state.settings.showWorkspaceNameInMenuBar) {
       this.panelWorkspaceLabel.text = "";
       this.panelWorkspaceLabel.visible = false;
+      if (this.indicator) {
+        this.indicator.accessible_name = "TesserGrid";
+      }
       return;
     }
     const text = this.controller.menuBarWorkspaceLabel();
-    if (text && text.trim().length > 0) {
-      this.panelWorkspaceLabel.text = text;
+    const trimmed = text?.trim() ?? "";
+    if (trimmed.length > 0) {
+      const display = trimmed.length > 42 ? `${trimmed.slice(0, 41)}…` : trimmed;
+      this.panelWorkspaceLabel.text = display;
       this.panelWorkspaceLabel.visible = true;
+      if (this.indicator) {
+        this.indicator.accessible_name = `TesserGrid — ${display}`;
+      }
     } else {
       this.panelWorkspaceLabel.text = "";
       this.panelWorkspaceLabel.visible = false;
+      if (this.indicator) {
+        this.indicator.accessible_name = "TesserGrid";
+      }
     }
   }
 
-  private rebuildMenu(): void {
+  private rebuildMenu(force = false): void {
     if (!this.indicator || !this.controller) return;
+    if (!force && !this.isMenuOpen) return;
     const menu = this.indicator.menu;
     menu.removeAll();
 

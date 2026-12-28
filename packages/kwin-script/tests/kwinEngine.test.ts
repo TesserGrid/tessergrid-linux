@@ -250,5 +250,13 @@ describe("KWinEngine (v0.1.6 parity)", () => {
     expect(engine.switchToDesktopByIndex(1, true)).toBe(true);
     expect(switchedDesktops).toEqual(["desktop-2"]);
     expect(engine.getMenuBarWorkspaceLabel()).toBe("Design");
+
+    // Empty JSON strings in KConfig clear custom desktop names and App Workspaces
+    engine.applyKConfigOverrides({
+      spaceNamesJson: "",
+      logicalWorkspacesJson: "",
+    });
+    expect(engine.getState().spaceNames).toEqual({});
+    expect(engine.getState().logicalWorkspaces).toEqual([]);
   });
 });
