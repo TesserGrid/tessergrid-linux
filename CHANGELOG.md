@@ -2,6 +2,20 @@
 
 All notable changes to **TesserGrid for Linux** will be documented in this file.
 
+## [0.2.0] - 2026-12-28
+
+### Added
+- **Hybrid Named Workspaces & Desktops (macOS v0.2.0 Parity)**:
+  - **App Workspaces (`LogicalWorkspace`)**: Create named contexts (with starter templates like *Work* `Alt+W` and *Comms* `Alt+C`) pairing an icon, optional grid layout, optional pinned apps (with optional *Hide other apps on switch* focus mode), and a 1-keystroke global shortcut with zero workspace switch animation delay.
+  - **Desktops (Custom Names & Shortcuts)**: Rename native workspaces/desktops across GNOME, KDE Plasma 6, and X11 (replacing generic `Workspace 1 / Desktop 1` labels in the Top Bar, Drag-to-Snap HUD, Grid Editor, and Settings) and assign optional custom global shortcuts to jump directly to them.
+- **Multi-Monitor Top Bar Workspace Indicator & Switcher**: Added a **Show Active Workspace Name in Top Bar** option in GNOME Preferences (and KWin HUD/indicator config) displaying the active App Workspace or every monitor's active Desktop side by side (e.g., `Work · Docs`) in left-to-right display order, plus a **Workspaces** switcher menu in the GNOME top bar.
+- **GNOME, KDE & X11 Target Support**:
+  - **GNOME Shell**: New **Workspaces** Preferences tab, 12+12 dynamic GSettings global shortcut slots for App Workspaces and Desktops, cross-category shortcut conflict indicators, live workspace switching & window visibility management, and top-bar label indicator.
+  - **KDE Plasma 6**: KWin `ShortcutHandler` slots for App Workspaces (1–8), Clear Active Workspace, and Desktops (1–8), KConfig workspace overrides, custom desktop names in overlay/editor HUDs, and window focus/minimize switching.
+  - **X11 CLI (`tessergrid-x11`)**: Added `list-workspaces`, `create-workspace`, `switch-workspace`, `clear-workspace`, `delete-workspace`, `rename-desktop`, and `switch-desktop` commands.
+- **In-App Updates with Progress Popup**: Added on-demand GitHub Releases update checking and **Install & Relaunch** with a dedicated download progress popup (live progress bar, byte/percentage status, SHA-256 verification, and a **Relaunching TesserGrid…** stage) across GNOME Shell Preferences, KDE Plasma 6 config, and the `tessergrid-x11` CLI (`check-update` / `update`).
+- **Schema v3 Persistence & Test Coverage**: Persisted custom Desktop names, Desktop shortcuts, App Workspaces, and indicator preferences with backwards-compatible v1/v2 JSON migration, verbatim macOS v0.2.0 JSON interop, safe layout deletion, stale workspace pruning, cross-shortcut conflict deduplication, and expanded Vitest suites.
+
 ## [0.1.1] - 2026-12-26
 
 ### Fixed

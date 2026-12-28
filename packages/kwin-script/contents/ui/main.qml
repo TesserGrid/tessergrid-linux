@@ -10,6 +10,7 @@ Item {
 
     property var engine: null
     property var shortcutSpecs: TesserGrid.getKWinShortcutSpecs()
+    property var workspaceShortcutSpecs: TesserGrid.getKWinWorkspaceShortcutSpecs()
     property var windowMap: ({})
     property var overlayModel: null
     property var editorModel: null
@@ -75,6 +76,60 @@ Item {
         }
     }
 
+    function readAllWorkspaces() {
+        var desktops = Workspace.desktops || []
+        var cur = Workspace.currentDesktop
+        var result = []
+        for (var i = 0; i < desktops.length; i++) {
+            var d = desktops[i]
+            result.push({
+                id: String(d.id || ("desktop-" + (d.x11DesktopNumber || (i + 1)))),
+                index: Math.max(0, (d.x11DesktopNumber || (i + 1)) - 1),
+                name: String(d.name || ("Desktop " + (d.x11DesktopNumber || (i + 1)))),
+                isCurrent: cur !== null && d === cur
+            })
+        }
+        return result
+    }
+
+    function switchToKWinDesktop(spaceID) {
+        var desktops = Workspace.desktops || []
+        for (var i = 0; i < desktops.length; i++) {
+            var d = desktops[i]
+            var id = String(d.id || ("desktop-" + (d.x11DesktopNumber || (i + 1))))
+            if (id === spaceID) {
+                Workspace.currentDesktop = d
+                return true
+            }
+        }
+        return false
+    }
+
+    function applyKWinAppVisibility(assignedSet, hideOtherApps, excludedSet) {
+        var assignedLower = {}
+        assignedSet.forEach(function(v) { assignedLower[String(v).trim().toLowerCase()] = true })
+        var excludedLower = {}
+        excludedSet.forEach(function(v) { excludedLower[String(v).trim().toLowerCase()] = true })
+
+        var wins = Workspace.windows || []
+        var firstActivated = false
+        for (var i = 0; i < wins.length; i++) {
+            var w = wins[i]
+            if (!w || !w.normalWindow) continue
+            var appId = String(w.resourceClass || w.desktopFileName || "").trim().toLowerCase()
+            if (!appId) continue
+            if (assignedLower[appId]) {
+                w.minimized = false
+                if (!firstActivated) {
+                    Workspace.activeWindow = w
+                    firstActivated = true
+                }
+            } else if (hideOtherApps && !excludedLower[appId]) {
+                w.minimized = true
+            }
+        }
+    }
+
     function connectWindow(win) {
         if (!win || !win.normalWindow) return
         win.interactiveMoveResizeStarted.connect(function() {
@@ -123,7 +178,10 @@ Item {
             dividerSpanThreshold: Number(KWin.readConfig("dividerSpanThreshold", 24)),
             enableLinkedWindowResizing: KWin.readConfig("enableLinkedWindowResizing", true),
             lockGridLayout: KWin.readConfig("lockGridLayout", false),
-            excludedAppIdentifiers: String(KWin.readConfig("excludedAppIdentifiers", ""))
+            showWorkspaceNameInMenuBar: KWin.readConfig("showWorkspaceNameInMenuBar", false),
+            excludedAppIdentifiers: String(KWin.readConfig("excludedAppIdentifiers", "")),
+            spaceNamesJson: String(KWin.readConfig("spaceNamesJson", "")),
+            logicalWorkspacesJson: String(KWin.readConfig("logicalWorkspacesJson", ""))
         })
     }
 
@@ -132,6 +190,7 @@ Item {
         engine = TesserGrid.createKWinEngine(savedJson, {
             getDisplays: readDisplays,
             getActiveWorkspace: readActiveWorkspace,
+            getWorkspaces: readAllWorkspaces,
             getFocusedWindow: function() { return managedFromKWin(Workspace.activeWindow) },
             getWindowFrame: function(id) {
                 var w = windowMap[id]
@@ -149,6 +208,8 @@ Item {
                 )
                 return true
             },
+            switchToWorkspace: switchToKWinDesktop,
+            applyWorkspaceAppVisibility: applyKWinAppVisibility,
             saveWorkspaceStateJson: function(_json) {
                 // Layouts & runtime state stay live in-memory; KConfig updates via config UI.
             },
@@ -190,6 +251,28 @@ Item {
                 onActivated: {
                     if (root.engine) {
                         root.engine.handleShortcut(modelData.action)
+                    }
+                }
+            }
+        }
+    }
+
+    // Hybrid App Workspace & Virtual Desktop quick-switch shortcuts
+    Repeater {
+        model: root.workspaceShortcutSpecs
+        delegate: Item {
+            ShortcutHandler {
+                name: modelData.id
+                text: modelData.title
+                sequence: modelData.defaultKey
+                onActivated: {
+                    if (!root.engine) return
+                    if (modelData.kind === "workspace") {
+                        root.engine.activateLogicalWorkspaceByIndex(modelData.index, true)
+                    } else if (modelData.kind === "clearWorkspace") {
+                        root.engine.clearActiveLogicalWorkspace()
+                    } else if (modelData.kind === "desktop") {
+                        root.engine.switchToDesktopByIndex(modelData.index, true)
                     }
                 }
             }

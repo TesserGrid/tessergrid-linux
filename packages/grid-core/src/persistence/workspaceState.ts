@@ -9,9 +9,22 @@ import {
   createGridLayout,
   starterPresets,
 } from "../models/gridLayout.js";
+import {
+  type LogicalWorkspace,
+  createLogicalWorkspace,
+  decodeLogicalWorkspace,
+} from "../models/logicalWorkspace.js";
+import {
+  ALL_SHORTCUT_ACTIONS,
+  type ShortcutAction,
+  type ShortcutBinding,
+  decodeShortcutBinding,
+  hasAnyModifier,
+  shortcutBindingsEqual,
+} from "../models/shortcutBinding.js";
 import type { SplitNode } from "../models/splitNode.js";
 
-export const CURRENT_WORKSPACE_SCHEMA_VERSION = 2;
+export const CURRENT_WORKSPACE_SCHEMA_VERSION = 3;
 export const CURRENT_EXPORT_FORMAT_VERSION = 1;
 /** Safety cap (2 MB) matching `tessergrid-macos` PresetStore.maxFileSizeBytes. */
 export const MAX_STATE_FILE_BYTES = 2 * 1024 * 1024;
@@ -26,12 +39,20 @@ export class PresetStoreError extends Error {
   }
 }
 
-/** Full persisted application state: layouts, per-display & per-workspace assignments, and preferences. */
+/** Full persisted application state: layouts, per-display/per-workspace assignments, named workspaces, and preferences. */
 export interface WorkspaceState {
   readonly schemaVersion: number;
   readonly layouts: readonly GridLayout[];
   readonly displayAssignments: Readonly<Record<string, string>>;
   readonly workspaceAssignments: Readonly<Record<string, string>>;
+  /** Custom user-defined names for native desktops/workspaces keyed by `spaceID`. */
+  readonly spaceNames: Readonly<Record<string, string>>;
+  /** Custom global keyboard shortcuts for switching to specific desktops/workspaces keyed by `spaceID`. */
+  readonly spaceShortcuts: Readonly<Record<string, ShortcutBinding>>;
+  /** User-defined named App Workspaces with optional grid layouts, assigned apps, and global hotkeys. */
+  readonly logicalWorkspaces: readonly LogicalWorkspace[];
+  /** Currently active App Workspace ID, or `null` when operating purely per native workspace/desktop. */
+  readonly activeLogicalWorkspaceID: string | null;
   readonly defaultLayoutID: string;
   readonly settings: AppSettings;
 }
@@ -59,6 +80,10 @@ export function createWorkspaceState(input: {
   layouts?: readonly GridLayout[];
   displayAssignments?: Readonly<Record<string, string>>;
   workspaceAssignments?: Readonly<Record<string, string>>;
+  spaceNames?: Readonly<Record<string, string>>;
+  spaceShortcuts?: Readonly<Record<string, ShortcutBinding>>;
+  logicalWorkspaces?: readonly LogicalWorkspace[];
+  activeLogicalWorkspaceID?: string | null;
   defaultLayoutID?: string;
   settings?: AppSettings;
 }): WorkspaceState {
@@ -89,11 +114,56 @@ export function createWorkspaceState(input: {
     }
   }
 
+  const spaceNames: Record<string, string> = {};
+  if (input.spaceNames) {
+    for (const [spaceID, rawName] of Object.entries(input.spaceNames)) {
+      const trimmed = rawName.trim();
+      if (spaceID.length > 0 && trimmed.length > 0) {
+        spaceNames[spaceID] = trimmed;
+      }
+    }
+  }
+
+  const spaceShortcuts: Record<string, ShortcutBinding> = {};
+  if (input.spaceShortcuts) {
+    for (const [spaceID, binding] of Object.entries(input.spaceShortcuts)) {
+      if (
+        spaceID.length > 0 &&
+        binding &&
+        binding.key.trim().length > 0 &&
+        hasAnyModifier(binding.modifiers)
+      ) {
+        spaceShortcuts[spaceID] = binding;
+      }
+    }
+  }
+
+  const logicalWorkspaces: LogicalWorkspace[] = (input.logicalWorkspaces ?? []).map((ws) => {
+    const normalized = createLogicalWorkspace(ws);
+    if (normalized.layoutID && !validIDs.has(normalized.layoutID)) {
+      return { ...normalized, layoutID: null };
+    }
+    return normalized;
+  });
+
+  const activeLogicalWorkspaceID =
+    input.activeLogicalWorkspaceID &&
+    logicalWorkspaces.some((ws) => ws.id === input.activeLogicalWorkspaceID)
+      ? input.activeLogicalWorkspaceID
+      : null;
+
   return {
-    schemaVersion: Math.max(input.schemaVersion ?? CURRENT_WORKSPACE_SCHEMA_VERSION, CURRENT_WORKSPACE_SCHEMA_VERSION),
+    schemaVersion: Math.max(
+      input.schemaVersion ?? CURRENT_WORKSPACE_SCHEMA_VERSION,
+      CURRENT_WORKSPACE_SCHEMA_VERSION,
+    ),
     layouts: nonEmptyLayouts,
     displayAssignments,
     workspaceAssignments,
+    spaceNames,
+    spaceShortcuts,
+    logicalWorkspaces,
+    activeLogicalWorkspaceID,
     defaultLayoutID,
     settings: input.settings ?? createDefaultAppSettings(),
   };
@@ -103,9 +173,173 @@ export function initialDefaultWorkspaceState(): WorkspaceState {
   const presets = starterPresets();
   return createWorkspaceState({
     layouts: presets,
+    spaceNames: {},
+    spaceShortcuts: {},
+    logicalWorkspaces: [],
+    activeLogicalWorkspaceID: null,
     defaultLayoutID: presets[0]!.id,
     settings: createDefaultAppSettings(),
   });
+}
+
+/** Returns a custom name assigned to `spaceID`, if any. */
+export function customNameForSpace(state: WorkspaceState, spaceID: string): string | null {
+  const raw = state.spaceNames[spaceID];
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Sets or clears a custom name for `spaceID`. */
+export function setCustomSpaceName(
+  state: WorkspaceState,
+  spaceID: string,
+  rawName: string | null | undefined,
+): WorkspaceState {
+  if (!spaceID) return state;
+  const trimmed = rawName?.trim() ?? "";
+  const next = { ...state.spaceNames };
+  if (trimmed.length === 0) {
+    if (!(spaceID in next)) return state;
+    delete next[spaceID];
+  } else {
+    if (next[spaceID] === trimmed) return state;
+    next[spaceID] = trimmed;
+  }
+  return { ...state, spaceNames: next };
+}
+
+/** Returns a custom keyboard shortcut assigned to `spaceID`, if any. */
+export function shortcutForSpace(
+  state: WorkspaceState,
+  spaceID: string,
+): ShortcutBinding | null {
+  return state.spaceShortcuts[spaceID] ?? null;
+}
+
+/** Sets or clears a custom keyboard shortcut for `spaceID`. */
+export function setSpaceShortcut(
+  state: WorkspaceState,
+  spaceID: string,
+  binding: ShortcutBinding | null | undefined,
+): WorkspaceState {
+  if (!spaceID) return state;
+  const next = { ...state.spaceShortcuts };
+  if (binding && binding.key.trim().length > 0 && hasAnyModifier(binding.modifiers)) {
+    next[spaceID] = binding;
+  } else {
+    if (!(spaceID in next)) return state;
+    delete next[spaceID];
+  }
+  return { ...state, spaceShortcuts: next };
+}
+
+/** Inserts or updates a logical workspace by ID, clearing invalid `layoutID`. */
+export function upsertLogicalWorkspace(
+  state: WorkspaceState,
+  workspace: LogicalWorkspace,
+): WorkspaceState {
+  let sanitized = createLogicalWorkspace(workspace);
+  if (sanitized.layoutID && !state.layouts.some((l) => l.id === sanitized.layoutID)) {
+    sanitized = { ...sanitized, layoutID: null };
+  }
+  const idx = state.logicalWorkspaces.findIndex((w) => w.id === sanitized.id);
+  const next = [...state.logicalWorkspaces];
+  if (idx >= 0) {
+    next[idx] = sanitized;
+  } else {
+    next.push(sanitized);
+  }
+  return { ...state, logicalWorkspaces: next };
+}
+
+/** Deletes a logical workspace by ID and clears `activeLogicalWorkspaceID` if it was active. */
+export function deleteLogicalWorkspace(
+  state: WorkspaceState,
+  id: string,
+): WorkspaceState | null {
+  if (!state.logicalWorkspaces.some((w) => w.id === id)) return null;
+  const next = state.logicalWorkspaces.filter((w) => w.id !== id);
+  const activeLogicalWorkspaceID =
+    state.activeLogicalWorkspaceID === id ? null : state.activeLogicalWorkspaceID;
+  return {
+    ...state,
+    logicalWorkspaces: next,
+    activeLogicalWorkspaceID,
+  };
+}
+
+/** Sets or clears the active logical workspace ID (ignores unknown IDs). */
+export function setActiveLogicalWorkspace(
+  state: WorkspaceState,
+  id: string | null,
+): WorkspaceState {
+  if (id === null) {
+    return state.activeLogicalWorkspaceID === null
+      ? state
+      : { ...state, activeLogicalWorkspaceID: null };
+  }
+  if (!state.logicalWorkspaces.some((w) => w.id === id)) return state;
+  return state.activeLogicalWorkspaceID === id
+    ? state
+    : { ...state, activeLogicalWorkspaceID: id };
+}
+
+/**
+ * Removes any duplicate occurrence of `binding` across standard action shortcuts,
+ * App Workspaces, and Desktop shortcuts, preserving the excluded target.
+ */
+export function removeDuplicateShortcuts(
+  state: WorkspaceState,
+  binding: ShortcutBinding,
+  exclusions: {
+    action?: ShortcutAction | null;
+    workspaceID?: string | null;
+    spaceID?: string | null;
+  } = {},
+): WorkspaceState {
+  let shortcutsChanged = false;
+  const nextShortcuts: Partial<Record<ShortcutAction, ShortcutBinding>> = {
+    ...state.settings.shortcuts,
+  };
+  for (const action of ALL_SHORTCUT_ACTIONS) {
+    if (action === exclusions.action) continue;
+    const existing = nextShortcuts[action];
+    if (existing && shortcutBindingsEqual(existing, binding)) {
+      delete nextShortcuts[action];
+      shortcutsChanged = true;
+    }
+  }
+
+  let workspacesChanged = false;
+  const nextWorkspaces = state.logicalWorkspaces.map((ws) => {
+    if (ws.id === exclusions.workspaceID) return ws;
+    if (ws.shortcut && shortcutBindingsEqual(ws.shortcut, binding)) {
+      workspacesChanged = true;
+      return { ...ws, shortcut: null };
+    }
+    return ws;
+  });
+
+  let spacesChanged = false;
+  const nextSpaceShortcuts: Record<string, ShortcutBinding> = { ...state.spaceShortcuts };
+  for (const [spaceID, existing] of Object.entries(nextSpaceShortcuts)) {
+    if (spaceID === exclusions.spaceID) continue;
+    if (shortcutBindingsEqual(existing, binding)) {
+      delete nextSpaceShortcuts[spaceID];
+      spacesChanged = true;
+    }
+  }
+
+  if (!shortcutsChanged && !workspacesChanged && !spacesChanged) return state;
+  return {
+    ...state,
+    settings: shortcutsChanged
+      ? { ...state.settings, shortcuts: nextShortcuts }
+      : state.settings,
+    logicalWorkspaces: workspacesChanged ? nextWorkspaces : state.logicalWorkspaces,
+    spaceShortcuts: spacesChanged ? nextSpaceShortcuts : state.spaceShortcuts,
+  };
 }
 
 export function hasWorkspaceAssignment(
@@ -203,8 +437,37 @@ export function pruneWorkspaceAssignments(
       removed += 1;
     }
   }
+
+  const nextSpaceNames: Record<string, string> = {};
+  let prunedNames = 0;
+  for (const [spaceID, name] of Object.entries(state.spaceNames)) {
+    if (keepingSpaceIDs.has(spaceID)) {
+      nextSpaceNames[spaceID] = name;
+    } else {
+      prunedNames += 1;
+    }
+  }
+
+  const nextSpaceShortcuts: Record<string, ShortcutBinding> = {};
+  let prunedShortcuts = 0;
+  for (const [spaceID, binding] of Object.entries(state.spaceShortcuts)) {
+    if (keepingSpaceIDs.has(spaceID)) {
+      nextSpaceShortcuts[spaceID] = binding;
+    } else {
+      prunedShortcuts += 1;
+    }
+  }
+
+  const changed = removed > 0 || prunedNames > 0 || prunedShortcuts > 0;
   return {
-    state: removed > 0 ? { ...state, workspaceAssignments: next } : state,
+    state: changed
+      ? {
+          ...state,
+          workspaceAssignments: next,
+          spaceNames: nextSpaceNames,
+          spaceShortcuts: nextSpaceShortcuts,
+        }
+      : state,
     removed,
   };
 }
@@ -240,27 +503,37 @@ export function deleteLayout(state: WorkspaceState, id: string): WorkspaceState 
     }
   }
 
+  const nextLogicalWorkspaces = state.logicalWorkspaces.map((ws) =>
+    ws.layoutID === id ? { ...ws, layoutID: null } : ws,
+  );
+
   return {
     ...state,
     layouts: nextLayouts,
     defaultLayoutID: nextDefaultID,
     displayAssignments: nextDisplays,
     workspaceAssignments: nextWorkspaces,
+    logicalWorkspaces: nextLogicalWorkspaces,
   };
 }
 
 /**
  * Resets all grid layouts and display/workspace assignments back to built-in starter presets,
- * preserving `settings`.
+ * preserving `settings` and App Workspaces (clearing any layout references to deleted layouts).
  */
 export function resetLayoutsToDefaults(state: WorkspaceState): WorkspaceState {
   const presets = starterPresets();
+  const validIDs = new Set(presets.map((p) => p.id));
+  const nextLogicalWorkspaces = state.logicalWorkspaces.map((ws) =>
+    ws.layoutID && !validIDs.has(ws.layoutID) ? { ...ws, layoutID: null } : ws,
+  );
   return {
     ...state,
     layouts: presets,
     defaultLayoutID: presets[0]!.id,
     displayAssignments: {},
     workspaceAssignments: {},
+    logicalWorkspaces: nextLogicalWorkspaces,
   };
 }
 
@@ -269,10 +542,18 @@ export function resetLayoutsToDefaults(state: WorkspaceState): WorkspaceState {
  * back to factory defaults while preserving grid layouts and monitor/workspace assignments.
  */
 export function resetSettingsToDefaults(state: WorkspaceState): WorkspaceState {
-  return {
+  const defaults = createDefaultAppSettings();
+  let next: WorkspaceState = {
     ...state,
-    settings: createDefaultAppSettings(),
+    settings: defaults,
   };
+  for (const action of ALL_SHORTCUT_ACTIONS) {
+    const binding = defaults.shortcuts[action];
+    if (binding) {
+      next = removeDuplicateShortcuts(next, binding, { action });
+    }
+  }
+  return next;
 }
 
 // MARK: - JSON Serialization & Cross-Platform macOS/Linux Import-Export
@@ -371,6 +652,28 @@ function stringRecord(raw: unknown): Record<string, string> {
   return result;
 }
 
+function shortcutRecord(raw: unknown): Record<string, ShortcutBinding> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const result: Record<string, ShortcutBinding> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const binding = decodeShortcutBinding(v);
+    if (k.length > 0 && binding) {
+      result[k] = binding;
+    }
+  }
+  return result;
+}
+
+function decodeLogicalWorkspaceArray(raw: unknown): LogicalWorkspace[] {
+  if (!Array.isArray(raw)) return [];
+  const parsed: LogicalWorkspace[] = [];
+  for (const item of raw) {
+    const ws = decodeLogicalWorkspace(item);
+    if (ws) parsed.push(ws);
+  }
+  return parsed;
+}
+
 function checkByteSize(jsonText: string): void {
   const bytes = jsonText.length * 3; // fast upper bound (max 3 UTF-8 bytes per UTF-16 code unit); exact UTF-8 check below if close
   if (bytes > MAX_STATE_FILE_BYTES) {
@@ -393,7 +696,7 @@ function checkByteSize(jsonText: string): void {
   }
 }
 
-/** Parses persisted `WorkspaceState` JSON (supports both v1 and v2 schemas, Linux or macOS). */
+/** Parses persisted `WorkspaceState` JSON (supports v1, v2, and v3 schemas across macOS, Linux, and Windows). */
 export function parseWorkspaceStateJson(jsonText: string): WorkspaceState {
   checkByteSize(jsonText);
   let parsed: unknown;
@@ -419,6 +722,13 @@ export function parseWorkspaceStateJson(jsonText: string): WorkspaceState {
     layouts,
     displayAssignments: stringRecord(obj.displayAssignments),
     workspaceAssignments: stringRecord(obj.workspaceAssignments),
+    spaceNames: stringRecord(obj.spaceNames),
+    spaceShortcuts: shortcutRecord(obj.spaceShortcuts),
+    logicalWorkspaces: decodeLogicalWorkspaceArray(obj.logicalWorkspaces),
+    activeLogicalWorkspaceID:
+      typeof obj.activeLogicalWorkspaceID === "string"
+        ? obj.activeLogicalWorkspaceID
+        : null,
     defaultLayoutID: typeof obj.defaultLayoutID === "string" ? obj.defaultLayoutID : undefined,
     settings: decodeAppSettings(obj.settings),
   });

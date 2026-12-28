@@ -1,6 +1,8 @@
 import Adw from "gi://Adw";
+import GLib from "gi://GLib";
 import Gio from "gi://Gio";
 import Gtk from "gi://Gtk";
+import Soup from "gi://Soup";
 import { ExtensionPreferences } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
 import {
   ALL_DRAG_TRIGGERS,
@@ -8,38 +10,68 @@ import {
   ALL_SWEEP_MODIFIERS,
   type ExternalShortcutEntry,
   type GridLayout,
+  LINUX_LATEST_RELEASE_API_URL,
+  type LinuxReleaseInfo,
+  type NamedShortcutEntry,
   SHORTCUT_ACTION_METADATA,
   SHORTCUT_CATEGORY_LABELS,
   type ShortcutAction,
   type ShortcutBinding,
   type ShortcutCategory,
+  type UpdateProgressState,
   type WorkspaceState,
   assignLayout,
   clearWorkspaceAssignment,
+  createLogicalWorkspace,
+  createShortcutModifiers,
+  customNameForSpace,
   defaultLinuxShortcuts,
   deleteLayout,
+  deleteLogicalWorkspace,
   dragTriggerDisplayName,
+  evaluateLinuxReleaseJson,
   exportLayoutsJson,
-  findShortcutConflicts,
+  findAllShortcutConflicts,
+  formatUpdateProgressMessage,
   getCustomLayouts,
   getDefaultLayouts,
   getLayoutSummaryLabel,
   hasWorkspaceAssignment,
   importLayoutsJson,
   initialDefaultWorkspaceState,
+  logicalWorkspaceDisplayName,
   parseGtkAccelerator,
   parseWorkspaceStateJson,
   pruneWorkspaceAssignments,
+  removeDuplicateShortcuts,
   resetLayoutsToDefaults,
   resetSettingsToDefaults,
   resolveLayoutForWorkspace,
   resolveTiles,
   serializeWorkspaceStateJson,
+  setActiveLogicalWorkspace,
+  setCustomSpaceName,
+  setSpaceShortcut,
+  shortcutForSpace,
   sweepModifierDisplayName,
   toGtkAccelerator,
   unusedWorkspaceAssignmentCount,
   upsertLayout,
+  upsertLogicalWorkspace,
 } from "@tessergrid/grid-core";
+
+const WORKSPACE_SYMBOL_LABELS: ReadonlyArray<{ symbol: string; label: string }> = [
+  { symbol: "briefcase.fill", label: "Briefcase (Work)" },
+  { symbol: "bubble.left.and.bubble.right.fill", label: "Chat Bubbles (Comms)" },
+  { symbol: "house.fill", label: "House (Personal)" },
+  { symbol: "hammer.fill", label: "Hammer (Build)" },
+  { symbol: "terminal.fill", label: "Terminal (Code)" },
+  { symbol: "sparkles", label: "Sparkles (Focus)" },
+  { symbol: "paintbrush.fill", label: "Paintbrush (Design)" },
+  { symbol: "book.fill", label: "Book (Reading)" },
+  { symbol: "music.note", label: "Music (Media)" },
+  { symbol: "globe", label: "Globe (Web)" },
+];
 
 const SYSTEM_KEYBINDING_SCHEMAS: ReadonlyArray<{ schemaId: string; sourceLabel: string }> = [
   { schemaId: "org.gnome.desktop.wm.keybindings", sourceLabel: "GNOME Window Manager" },
@@ -326,29 +358,89 @@ export default class TesserGridPreferences extends ExtensionPreferences {
 
     const shortcutEntries = new Map<ShortcutAction, Adw.EntryRow>();
     const shortcutWarningIcons = new Map<ShortcutAction, Gtk.Image>();
+    const workspaceShortcutWarningIcons = new Map<string, Gtk.Image>();
+    const desktopShortcutWarningIcons = new Map<string, Gtk.Image>();
+    let workspaceConflictBannerGroup: Adw.PreferencesGroup | null = null;
+    let desktopConflictBannerGroup: Adw.PreferencesGroup | null = null;
 
     const refreshShortcutConflicts = () => {
-      const currentBindings: Partial<Record<ShortcutAction, ShortcutBinding>> = {};
+      const entries: NamedShortcutEntry[] = [];
       for (const action of ALL_SHORTCUT_ACTIONS) {
         const entry = shortcutEntries.get(action);
         const parsed = entry ? parseGtkAccelerator(entry.text) : null;
         if (parsed) {
-          currentBindings[action] = parsed;
+          entries.push({
+            id: `action:${action}`,
+            label: SHORTCUT_ACTION_METADATA[action].title,
+            binding: parsed,
+          });
         }
       }
-      const conflicts = findShortcutConflicts(currentBindings, systemShortcuts);
-      conflictBannerGroup.visible = conflicts.size > 0;
+      for (const ws of state.logicalWorkspaces) {
+        if (ws.shortcut) {
+          entries.push({
+            id: `workspace:${ws.id}`,
+            label: `Workspace "${logicalWorkspaceDisplayName(ws)}"`,
+            binding: ws.shortcut,
+          });
+        }
+      }
+      for (const [spaceID, binding] of Object.entries(state.spaceShortcuts)) {
+        const label = customNameForSpace(state, spaceID) ?? spaceID;
+        entries.push({
+          id: `desktop:${spaceID}`,
+          label: `Desktop "${label}"`,
+          binding,
+        });
+      }
+
+      const conflicts = findAllShortcutConflicts(entries, systemShortcuts);
+      let anyActionConflict = false;
       for (const action of ALL_SHORTCUT_ACTIONS) {
         const icon = shortcutWarningIcons.get(action);
         if (!icon) continue;
-        const reasons = conflicts.get(action);
+        const reasons = conflicts.get(`action:${action}`);
         if (reasons && reasons.length > 0) {
+          anyActionConflict = true;
           icon.visible = true;
           icon.tooltip_text = reasons.join(" • ");
         } else {
           icon.visible = false;
           icon.tooltip_text = "";
         }
+      }
+      conflictBannerGroup.visible = anyActionConflict;
+
+      let anyWorkspaceConflict = false;
+      for (const [wsID, icon] of workspaceShortcutWarningIcons.entries()) {
+        const reasons = conflicts.get(`workspace:${wsID}`);
+        if (reasons && reasons.length > 0) {
+          anyWorkspaceConflict = true;
+          icon.visible = true;
+          icon.tooltip_text = reasons.join(" • ");
+        } else {
+          icon.visible = false;
+          icon.tooltip_text = "";
+        }
+      }
+      if (workspaceConflictBannerGroup) {
+        workspaceConflictBannerGroup.visible = anyWorkspaceConflict;
+      }
+
+      let anyDesktopConflict = false;
+      for (const [spaceID, icon] of desktopShortcutWarningIcons.entries()) {
+        const reasons = conflicts.get(`desktop:${spaceID}`);
+        if (reasons && reasons.length > 0) {
+          anyDesktopConflict = true;
+          icon.visible = true;
+          icon.tooltip_text = reasons.join(" • ");
+        } else {
+          icon.visible = false;
+          icon.tooltip_text = "";
+        }
+      }
+      if (desktopConflictBannerGroup) {
+        desktopConflictBannerGroup.visible = anyDesktopConflict;
       }
     };
 
@@ -463,10 +555,13 @@ export default class TesserGridPreferences extends ExtensionPreferences {
     const buildWorkspaceLabels = () => [
       "All Workspaces (Monitor Default)",
       ...workspaces.map((ws) => {
+        const custom = customNameForSpace(state, ws.id);
+        const labelName = custom ?? ws.name;
         const flags: string[] = [];
+        if (custom && custom !== ws.name) flags.push(ws.name);
         if (ws.isCurrent) flags.push("Active");
         if (hasWorkspaceAssignment(state, selectedDisplayID, ws.id)) flags.push("Custom");
-        return flags.length > 0 ? `${ws.name} (${flags.join(" • ")})` : ws.name;
+        return flags.length > 0 ? `${labelName} (${flags.join(" • ")})` : labelName;
       }),
     ];
 
@@ -901,6 +996,549 @@ export default class TesserGridPreferences extends ExtensionPreferences {
     rebuildLayoutGroups();
     window.add(layoutsPage);
 
+    // MARK: - Workspaces Page (App Workspaces + Desktops Custom Names & Shortcuts)
+    const workspacesPage = new Adw.PreferencesPage({
+      title: "Workspaces",
+      icon_name: "view-paged-symbolic",
+    });
+
+    const sendWorkspaceAction = (payload: Record<string, unknown>) => {
+      try {
+        settings.set_string(
+          "activate-workspace-request",
+          JSON.stringify({ ...payload, nonce: Date.now() }),
+        );
+      } catch {
+        // Ignore if schema not compiled yet
+      }
+    };
+
+    const indicatorGroup = new Adw.PreferencesGroup({
+      title: "Top Bar Indicator",
+    });
+    const showWorkspaceNameRow = new Adw.SwitchRow({
+      title: "Show Active Workspace Name in Top Bar",
+      subtitle:
+        "Displays the active App Workspace or Desktop names (e.g. “Work · Docs” across multiple monitors) next to TesserGrid's top bar icon.",
+      active: state.settings.showWorkspaceNameInMenuBar,
+    });
+    showWorkspaceNameRow.connect("notify::active", () => {
+      if (suppressSignals) return;
+      saveState({
+        ...state,
+        settings: {
+          ...state.settings,
+          showWorkspaceNameInMenuBar: showWorkspaceNameRow.active,
+        },
+      });
+    });
+    indicatorGroup.add(showWorkspaceNameRow);
+    workspacesPage.add(indicatorGroup);
+
+    workspaceConflictBannerGroup = new Adw.PreferencesGroup({ visible: false });
+    const wsConflictRow = new Adw.ActionRow({
+      title: "App Workspace Shortcut Conflict",
+      subtitle:
+        "One or more App Workspace shortcuts conflict with another TesserGrid action or GNOME system keybinding.",
+    });
+    const wsConflictIcon = Gtk.Image.new_from_icon_name("dialog-warning-symbolic");
+    wsConflictIcon.add_css_class("warning");
+    wsConflictRow.add_prefix(wsConflictIcon);
+    workspaceConflictBannerGroup.add(wsConflictRow);
+    workspacesPage.add(workspaceConflictBannerGroup);
+
+    const appWorkspacesHeaderGroup = new Adw.PreferencesGroup({
+      title: "App Workspaces",
+      description:
+        "Activating an App Workspace applies its grid layout and raises its assigned apps (optionally minimizing others) with zero workspace switch animation.",
+    });
+    workspacesPage.add(appWorkspacesHeaderGroup);
+
+    let renderedAppWorkspaceHeaderRows: Adw.ActionRow[] = [];
+    let renderedAppWorkspaceGroups: Adw.PreferencesGroup[] = [];
+
+    const rebuildAppWorkspacesUI = () => {
+      for (const row of renderedAppWorkspaceHeaderRows) appWorkspacesHeaderGroup.remove(row);
+      for (const grp of renderedAppWorkspaceGroups) workspacesPage.remove(grp);
+      renderedAppWorkspaceHeaderRows = [];
+      renderedAppWorkspaceGroups = [];
+      workspaceShortcutWarningIcons.clear();
+
+      const createStarterWorkspace = (
+        name: string,
+        symbolName: string,
+        shortcut: ShortcutBinding | null,
+      ) => {
+        const ws = createLogicalWorkspace({
+          name,
+          symbolName,
+          layoutID: resolveLayoutForWorkspace(state, selectedDisplayID, selectedSpaceID).id,
+          shortcut,
+        });
+        let next = state;
+        if (ws.shortcut) {
+          next = removeDuplicateShortcuts(next, ws.shortcut, { workspaceID: ws.id });
+        }
+        next = upsertLogicalWorkspace(next, ws);
+        saveState(next);
+        rebuildAppWorkspacesUI();
+        rebuildDesktopsUI();
+        refreshShortcutConflicts();
+      };
+
+      if (state.logicalWorkspaces.length === 0) {
+        const starterRow = new Adw.ActionRow({
+          title: "Quick Starter Templates",
+          subtitle: "Create named contexts like Work, Comms, or a blank workspace.",
+        });
+        const workBtn = new Gtk.Button({
+          label: "Add “Work” (Alt+W)",
+          valign: Gtk.Align.CENTER,
+          css_classes: ["suggested-action"],
+        });
+        workBtn.connect("clicked", () =>
+          createStarterWorkspace("Work", "briefcase.fill", {
+            key: "w",
+            modifiers: createShortcutModifiers({ alt: true }),
+          }),
+        );
+        const commsBtn = new Gtk.Button({
+          label: "Add “Comms” (Alt+C)",
+          valign: Gtk.Align.CENTER,
+        });
+        commsBtn.connect("clicked", () =>
+          createStarterWorkspace("Comms", "bubble.left.and.bubble.right.fill", {
+            key: "c",
+            modifiers: createShortcutModifiers({ alt: true }),
+          }),
+        );
+        const blankBtn = new Gtk.Button({
+          label: "Blank",
+          valign: Gtk.Align.CENTER,
+        });
+        blankBtn.connect("clicked", () =>
+          createStarterWorkspace("New Workspace", "briefcase.fill", null),
+        );
+        starterRow.add_suffix(workBtn);
+        starterRow.add_suffix(commsBtn);
+        starterRow.add_suffix(blankBtn);
+        appWorkspacesHeaderGroup.add(starterRow);
+        renderedAppWorkspaceHeaderRows.push(starterRow);
+      } else {
+        const controlsRow = new Adw.ActionRow({
+          title: `${state.logicalWorkspaces.length} App Workspace${state.logicalWorkspaces.length === 1 ? "" : "s"}`,
+          subtitle: state.activeLogicalWorkspaceID
+            ? `Active: ${logicalWorkspaceDisplayName(state.logicalWorkspaces.find((w) => w.id === state.activeLogicalWorkspaceID) ?? state.logicalWorkspaces[0]!)}`
+            : "No active App Workspace (showing native Desktop)",
+        });
+        const addBtn = new Gtk.Button({
+          label: "New App Workspace",
+          valign: Gtk.Align.CENTER,
+          css_classes: ["suggested-action"],
+        });
+        addBtn.connect("clicked", () =>
+          createStarterWorkspace(
+            `Workspace ${state.logicalWorkspaces.length + 1}`,
+            "briefcase.fill",
+            null,
+          ),
+        );
+        controlsRow.add_suffix(addBtn);
+
+        if (state.activeLogicalWorkspaceID) {
+          const clearBtn = new Gtk.Button({
+            label: "Clear Active",
+            valign: Gtk.Align.CENTER,
+          });
+          clearBtn.connect("clicked", () => {
+            saveState(setActiveLogicalWorkspace(state, null));
+            sendWorkspaceAction({ kind: "clear" });
+            rebuildAppWorkspacesUI();
+          });
+          controlsRow.add_suffix(clearBtn);
+        }
+        appWorkspacesHeaderGroup.add(controlsRow);
+        renderedAppWorkspaceHeaderRows.push(controlsRow);
+
+        for (const workspace of state.logicalWorkspaces) {
+          const isActive = state.activeLogicalWorkspaceID === workspace.id;
+          const wsGroup = new Adw.PreferencesGroup({
+            title: `${logicalWorkspaceDisplayName(workspace)}${isActive ? " (Active)" : ""}`,
+          });
+
+          const nameRow = new Adw.EntryRow({
+            title: "Workspace Name",
+            text: workspace.name,
+          });
+          const switchBtn = new Gtk.Button({
+            label: isActive ? "Active" : "Switch",
+            valign: Gtk.Align.CENTER,
+            sensitive: !isActive,
+          });
+          switchBtn.connect("clicked", () => {
+            saveState(setActiveLogicalWorkspace(state, workspace.id));
+            sendWorkspaceAction({ kind: "logical", id: workspace.id });
+            rebuildAppWorkspacesUI();
+          });
+          const delBtn = new Gtk.Button({
+            icon_name: "user-trash-symbolic",
+            tooltip_text: `Delete workspace ${logicalWorkspaceDisplayName(workspace)}`,
+            valign: Gtk.Align.CENTER,
+            css_classes: ["flat"],
+          });
+          delBtn.connect("clicked", () => {
+            const updated = deleteLogicalWorkspace(state, workspace.id);
+            if (updated) {
+              saveState(updated);
+              rebuildAppWorkspacesUI();
+              refreshShortcutConflicts();
+            }
+          });
+          nameRow.add_suffix(switchBtn);
+          nameRow.add_suffix(delBtn);
+
+          const commitName = () => {
+            if (suppressSignals) return;
+            const current = state.logicalWorkspaces.find((w) => w.id === workspace.id);
+            if (!current) return;
+            saveState(upsertLogicalWorkspace(state, { ...current, name: nameRow.text }));
+          };
+          nameRow.connect("apply", commitName);
+          nameRow.connect("changed", commitName);
+          wsGroup.add(nameRow);
+
+          // Symbol picker
+          const symbolIdx = Math.max(
+            0,
+            WORKSPACE_SYMBOL_LABELS.findIndex((item) => item.symbol === workspace.symbolName),
+          );
+          const symbolRow = new Adw.ComboRow({
+            title: "Icon",
+            model: Gtk.StringList.new(WORKSPACE_SYMBOL_LABELS.map((item) => item.label)),
+            selected: symbolIdx,
+          });
+          symbolRow.connect("notify::selected", () => {
+            if (suppressSignals) return;
+            const chosen = WORKSPACE_SYMBOL_LABELS[symbolRow.selected];
+            const current = state.logicalWorkspaces.find((w) => w.id === workspace.id);
+            if (!chosen || !current) return;
+            saveState(
+              upsertLogicalWorkspace(state, { ...current, symbolName: chosen.symbol }),
+            );
+          });
+          wsGroup.add(symbolRow);
+
+          // Grid layout picker
+          const layoutOptions: Array<{ id: string | null; label: string }> = [
+            { id: null, label: "Keep Current Grid" },
+            ...state.layouts.map((l) => ({
+              id: l.id,
+              label: `${l.name} (${getLayoutSummaryLabel(l)})`,
+            })),
+          ];
+          const selectedLayoutIdx = Math.max(
+            0,
+            layoutOptions.findIndex((opt) => opt.id === workspace.layoutID),
+          );
+          const layoutRow = new Adw.ComboRow({
+            title: "Grid Layout",
+            model: Gtk.StringList.new(layoutOptions.map((opt) => opt.label)),
+            selected: selectedLayoutIdx,
+          });
+          layoutRow.connect("notify::selected", () => {
+            if (suppressSignals) return;
+            const chosen = layoutOptions[layoutRow.selected];
+            const current = state.logicalWorkspaces.find((w) => w.id === workspace.id);
+            if (!chosen || !current) return;
+            saveState(upsertLogicalWorkspace(state, { ...current, layoutID: chosen.id }));
+          });
+          wsGroup.add(layoutRow);
+
+          // Global shortcut entry
+          const wsShortcutRow = new Adw.EntryRow({
+            title: "Shortcut (GTK syntax, e.g. <Alt>w)",
+            text: workspace.shortcut ? toGtkAccelerator(workspace.shortcut) : "",
+          });
+          const wsWarnIcon = Gtk.Image.new_from_icon_name("dialog-warning-symbolic");
+          wsWarnIcon.add_css_class("warning");
+          wsWarnIcon.visible = false;
+          wsShortcutRow.add_suffix(wsWarnIcon);
+          workspaceShortcutWarningIcons.set(workspace.id, wsWarnIcon);
+
+          const clearWsShortcutBtn = new Gtk.Button({
+            icon_name: "edit-clear-symbolic",
+            tooltip_text: "Clear shortcut",
+            valign: Gtk.Align.CENTER,
+            css_classes: ["flat"],
+          });
+          clearWsShortcutBtn.connect("clicked", () => {
+            wsShortcutRow.text = "";
+            const current = state.logicalWorkspaces.find((w) => w.id === workspace.id);
+            if (current) {
+              saveState(upsertLogicalWorkspace(state, { ...current, shortcut: null }));
+              refreshShortcutConflicts();
+            }
+          });
+          wsShortcutRow.add_suffix(clearWsShortcutBtn);
+
+          const commitWsShortcut = () => {
+            if (suppressSignals) return;
+            const current = state.logicalWorkspaces.find((w) => w.id === workspace.id);
+            if (!current) return;
+            const parsed = parseGtkAccelerator(wsShortcutRow.text);
+            let next = state;
+            if (parsed) {
+              next = removeDuplicateShortcuts(next, parsed, { workspaceID: workspace.id });
+            }
+            next = upsertLogicalWorkspace(next, { ...current, shortcut: parsed });
+            saveState(next);
+            refreshShortcutConflicts();
+          };
+          wsShortcutRow.connect("apply", commitWsShortcut);
+          wsShortcutRow.connect("changed", commitWsShortcut);
+          wsGroup.add(wsShortcutRow);
+
+          // Assign running app / manual app
+          const availableApps = runtimeCtx.runningApps.filter(
+            (a) => !workspace.assignedAppIdentifiers.includes(a),
+          );
+          if (availableApps.length > 0) {
+            const assignRunningRow = new Adw.ComboRow({
+              title: "Assign Running App",
+              model: Gtk.StringList.new(availableApps),
+              selected: 0,
+            });
+            const assignBtn = new Gtk.Button({
+              label: "Assign",
+              valign: Gtk.Align.CENTER,
+            });
+            assignBtn.connect("clicked", () => {
+              const appID = availableApps[assignRunningRow.selected];
+              const current = state.logicalWorkspaces.find((w) => w.id === workspace.id);
+              if (!appID || !current) return;
+              saveState(
+                upsertLogicalWorkspace(state, {
+                  ...current,
+                  assignedAppIdentifiers: [...current.assignedAppIdentifiers, appID],
+                }),
+              );
+              rebuildAppWorkspacesUI();
+            });
+            assignRunningRow.add_suffix(assignBtn);
+            wsGroup.add(assignRunningRow);
+          }
+
+          const manualAppRow = new Adw.EntryRow({
+            title: "Pin App by WM_CLASS / .desktop ID",
+            text: "",
+          });
+          const addManualAppBtn = new Gtk.Button({
+            label: "Pin",
+            valign: Gtk.Align.CENTER,
+          });
+          const commitManualApp = () => {
+            const appID = manualAppRow.text.trim();
+            const current = state.logicalWorkspaces.find((w) => w.id === workspace.id);
+            if (!appID || !current) return;
+            saveState(
+              upsertLogicalWorkspace(state, {
+                ...current,
+                assignedAppIdentifiers: [...current.assignedAppIdentifiers, appID],
+              }),
+            );
+            rebuildAppWorkspacesUI();
+          };
+          addManualAppBtn.connect("clicked", commitManualApp);
+          manualAppRow.connect("apply", commitManualApp);
+          manualAppRow.add_suffix(addManualAppBtn);
+          wsGroup.add(manualAppRow);
+
+          if (workspace.assignedAppIdentifiers.length > 0) {
+            const hideOthersRow = new Adw.SwitchRow({
+              title: "Hide Other Apps on Switch",
+              subtitle: "Minimize non-assigned windows when activating this workspace.",
+              active: workspace.hideOtherApps,
+            });
+            hideOthersRow.connect("notify::active", () => {
+              if (suppressSignals) return;
+              const current = state.logicalWorkspaces.find((w) => w.id === workspace.id);
+              if (!current) return;
+              saveState(
+                upsertLogicalWorkspace(state, {
+                  ...current,
+                  hideOtherApps: hideOthersRow.active,
+                }),
+              );
+            });
+            wsGroup.add(hideOthersRow);
+
+            for (const appID of workspace.assignedAppIdentifiers) {
+              const chipRow = new Adw.ActionRow({
+                title: appID,
+                subtitle: "Pinned app",
+              });
+              const removeAppBtn = new Gtk.Button({
+                icon_name: "user-trash-symbolic",
+                tooltip_text: `Remove ${appID}`,
+                valign: Gtk.Align.CENTER,
+                css_classes: ["flat"],
+              });
+              removeAppBtn.connect("clicked", () => {
+                const current = state.logicalWorkspaces.find((w) => w.id === workspace.id);
+                if (!current) return;
+                saveState(
+                  upsertLogicalWorkspace(state, {
+                    ...current,
+                    assignedAppIdentifiers: current.assignedAppIdentifiers.filter(
+                      (id) => id !== appID,
+                    ),
+                  }),
+                );
+                rebuildAppWorkspacesUI();
+              });
+              chipRow.add_suffix(removeAppBtn);
+              wsGroup.add(chipRow);
+            }
+          }
+
+          workspacesPage.add(wsGroup);
+          renderedAppWorkspaceGroups.push(wsGroup);
+        }
+      }
+
+      // Keep Desktops group at the bottom of the page
+      if (desktopsSectionGroup) {
+        workspacesPage.remove(desktopsSectionGroup);
+        workspacesPage.add(desktopsSectionGroup);
+      }
+      if (desktopConflictBannerGroup) {
+        workspacesPage.remove(desktopConflictBannerGroup);
+        workspacesPage.add(desktopConflictBannerGroup);
+      }
+    };
+
+    desktopConflictBannerGroup = new Adw.PreferencesGroup({ visible: false });
+    const deskConflictRow = new Adw.ActionRow({
+      title: "Desktop Shortcut Conflict",
+      subtitle:
+        "One or more Desktop shortcuts conflict with another TesserGrid action or GNOME system keybinding.",
+    });
+    const deskConflictIcon = Gtk.Image.new_from_icon_name("dialog-warning-symbolic");
+    deskConflictIcon.add_css_class("warning");
+    deskConflictRow.add_prefix(deskConflictIcon);
+    desktopConflictBannerGroup.add(deskConflictRow);
+    workspacesPage.add(desktopConflictBannerGroup);
+
+    const desktopsSectionGroup = new Adw.PreferencesGroup({
+      title: "Desktops",
+      description:
+        "Rename your GNOME workspaces and assign optional shortcuts to jump straight to them. Custom names replace “Workspace 1 / Workspace 2” across the Top Bar, Drag-to-Snap HUD, Grid Editor, and Settings.",
+    });
+    workspacesPage.add(desktopsSectionGroup);
+
+    let renderedDesktopRows: Array<Adw.ActionRow | Adw.EntryRow> = [];
+    const rebuildDesktopsUI = () => {
+      for (const row of renderedDesktopRows) desktopsSectionGroup.remove(row);
+      renderedDesktopRows = [];
+      desktopShortcutWarningIcons.clear();
+
+      if (workspaces.length === 0) {
+        const emptyRow = new Adw.ActionRow({
+          title: "No GNOME workspaces detected",
+          subtitle: "Open TesserGrid's top bar menu once to refresh live workspace info.",
+        });
+        desktopsSectionGroup.add(emptyRow);
+        renderedDesktopRows.push(emptyRow);
+        return;
+      }
+
+      for (const ws of workspaces) {
+        const currentCustom = customNameForSpace(state, ws.id) ?? "";
+        const nameRow = new Adw.EntryRow({
+          title: ws.isCurrent ? `${ws.name} (Active) — Custom Name` : `${ws.name} — Custom Name`,
+          text: currentCustom,
+        });
+
+        const jumpBtn = new Gtk.Button({
+          label: "Switch",
+          valign: Gtk.Align.CENTER,
+          sensitive: !ws.isCurrent,
+        });
+        jumpBtn.connect("clicked", () => {
+          sendWorkspaceAction({ kind: "desktop", spaceID: ws.id });
+        });
+        nameRow.add_suffix(jumpBtn);
+
+        const resetNameBtn = new Gtk.Button({
+          icon_name: "edit-clear-symbolic",
+          tooltip_text: `Reset to ${ws.name}`,
+          valign: Gtk.Align.CENTER,
+          css_classes: ["flat"],
+        });
+        resetNameBtn.connect("clicked", () => {
+          nameRow.text = "";
+          saveState(setCustomSpaceName(state, ws.id, ""));
+          syncGridAssignmentUI();
+        });
+        nameRow.add_suffix(resetNameBtn);
+
+        const commitDesktopName = () => {
+          if (suppressSignals) return;
+          saveState(setCustomSpaceName(state, ws.id, nameRow.text));
+          syncGridAssignmentUI();
+        };
+        nameRow.connect("apply", commitDesktopName);
+        nameRow.connect("changed", commitDesktopName);
+        desktopsSectionGroup.add(nameRow);
+        renderedDesktopRows.push(nameRow);
+
+        const existingShortcut = shortcutForSpace(state, ws.id);
+        const scRow = new Adw.EntryRow({
+          title: `${ws.name} — Shortcut (e.g. <Alt>1)`,
+          text: existingShortcut ? toGtkAccelerator(existingShortcut) : "",
+        });
+        const warnIcon = Gtk.Image.new_from_icon_name("dialog-warning-symbolic");
+        warnIcon.add_css_class("warning");
+        warnIcon.visible = false;
+        scRow.add_suffix(warnIcon);
+        desktopShortcutWarningIcons.set(ws.id, warnIcon);
+
+        const clearScBtn = new Gtk.Button({
+          icon_name: "edit-clear-symbolic",
+          tooltip_text: `Clear shortcut for ${ws.name}`,
+          valign: Gtk.Align.CENTER,
+          css_classes: ["flat"],
+        });
+        clearScBtn.connect("clicked", () => {
+          scRow.text = "";
+          saveState(setSpaceShortcut(state, ws.id, null));
+          refreshShortcutConflicts();
+        });
+        scRow.add_suffix(clearScBtn);
+
+        const commitDesktopShortcut = () => {
+          if (suppressSignals) return;
+          const parsed = parseGtkAccelerator(scRow.text);
+          let next = state;
+          if (parsed) {
+            next = removeDuplicateShortcuts(next, parsed, { spaceID: ws.id });
+          }
+          next = setSpaceShortcut(next, ws.id, parsed);
+          saveState(next);
+          refreshShortcutConflicts();
+        };
+        scRow.connect("apply", commitDesktopShortcut);
+        scRow.connect("changed", commitDesktopShortcut);
+        desktopsSectionGroup.add(scRow);
+        renderedDesktopRows.push(scRow);
+      }
+    };
+
+    rebuildAppWorkspacesUI();
+    rebuildDesktopsUI();
+    refreshShortcutConflicts();
+    window.add(workspacesPage);
+
     // MARK: - Excluded Apps & About Page
     const aboutPage = new Adw.PreferencesPage({
       title: "Apps & About",
@@ -1035,6 +1673,285 @@ export default class TesserGridPreferences extends ExtensionPreferences {
       }),
     );
 
+    // Software Updates with dedicated Install & Relaunch Progress Popup
+    const currentVersionStr = this.metadata["version-name"] ?? "0.2.0";
+    let updateState: UpdateProgressState = { kind: "idle" };
+    const soupSession = new Soup.Session();
+
+    const updatesRow = new Adw.ActionRow({
+      title: "Software Updates",
+      subtitle: formatUpdateProgressMessage(updateState),
+    });
+    const checkUpdatesBtn = new Gtk.Button({
+      label: "Check for Updates…",
+      valign: Gtk.Align.CENTER,
+    });
+    const installUpdateBtn = new Gtk.Button({
+      label: "Install & Relaunch",
+      valign: Gtk.Align.CENTER,
+      css_classes: ["suggested-action"],
+    });
+    installUpdateBtn.sensitive = false;
+
+    const updateProgressUI = (next: UpdateProgressState) => {
+      updateState = next;
+      updatesRow.set_subtitle(formatUpdateProgressMessage(next));
+      const busy =
+        next.kind === "checking" ||
+        next.kind === "downloading" ||
+        next.kind === "installing" ||
+        next.kind === "relaunching";
+      checkUpdatesBtn.sensitive = !busy;
+      installUpdateBtn.sensitive =
+        next.kind === "available" && next.release.canInstallDirectly;
+    };
+
+    const launchInstallAndRelaunch = (release: LinuxReleaseInfo) => {
+      if (!release.downloadURL) return;
+
+      const rootBox = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 16,
+        margin_top: 20,
+        margin_bottom: 20,
+        margin_start: 20,
+        margin_end: 20,
+      });
+      const popupIcon = Gtk.Image.new_from_file(`${this.path}/icons/tessergrid.svg`);
+      popupIcon.pixel_size = 52;
+      rootBox.append(popupIcon);
+
+      const contentBox = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 8,
+      });
+      const headingLabel = new Gtk.Label({
+        label: "Updating TesserGrid…",
+        xalign: 0,
+        css_classes: ["title-3"],
+      });
+      const versionLabel = new Gtk.Label({
+        label: `TesserGrid ${release.tagName}`,
+        xalign: 0,
+        css_classes: ["dim-label"],
+      });
+      const progressBar = new Gtk.ProgressBar({ hexpand: true });
+      const statusLabel = new Gtk.Label({
+        label: `Downloading ${release.tagName}…`,
+        xalign: 0,
+        wrap: true,
+        css_classes: ["caption"],
+      });
+      contentBox.append(headingLabel);
+      contentBox.append(versionLabel);
+      contentBox.append(progressBar);
+      contentBox.append(statusLabel);
+      rootBox.append(contentBox);
+
+      const progressPopup = new Gtk.Window({
+        title: "Updating TesserGrid",
+        transient_for: window,
+        modal: true,
+        resizable: false,
+        deletable: false,
+        default_width: 400,
+        child: rootBox,
+      });
+
+      let pulseTimerID: number | null = null;
+      const startPulse = () => {
+        if (pulseTimerID !== null) return;
+        pulseTimerID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+          progressBar.pulse();
+          return GLib.SOURCE_CONTINUE;
+        });
+      };
+      const stopPulse = () => {
+        if (pulseTimerID !== null) {
+          GLib.Source.remove(pulseTimerID);
+          pulseTimerID = null;
+        }
+      };
+
+      const closePopupWithError = (message: string) => {
+        stopPulse();
+        progressPopup.destroy();
+        updateProgressUI({ kind: "failed", message });
+        window.add_toast(new Adw.Toast({ title: message }));
+      };
+
+      progressPopup.present();
+      updateProgressUI({
+        kind: "downloading",
+        release,
+        progress: 0,
+        downloadedBytes: 0,
+        totalBytes: release.assetSizeBytes,
+      });
+      statusLabel.set_label(formatUpdateProgressMessage(updateState));
+
+      const msg = Soup.Message.new("GET", release.downloadURL);
+      msg.request_headers.append("User-Agent", `TesserGrid-Linux/${currentVersionStr}`);
+
+      soupSession.send_async(msg, GLib.PRIORITY_DEFAULT, null, (_sess, sendRes) => {
+        try {
+          const stream = soupSession.send_finish(sendRes);
+          if (msg.status_code < 200 || msg.status_code >= 300) {
+            stream.close(null);
+            closePopupWithError(`Download failed with HTTP ${msg.status_code}.`);
+            return;
+          }
+
+          const contentLength = msg.response_headers.get_content_length();
+          const totalBytes = contentLength > 0 ? contentLength : release.assetSizeBytes;
+          const chunks: Uint8Array[] = [];
+          const checksum = GLib.Checksum.new(GLib.ChecksumType.SHA256);
+          let downloaded = 0;
+
+          if (!totalBytes) startPulse();
+
+          const readNextChunk = () => {
+            stream.read_bytes_async(65536, GLib.PRIORITY_DEFAULT, null, (_s, readRes) => {
+              try {
+                const bytesObj = stream.read_bytes_finish(readRes);
+                const size = bytesObj.get_size();
+                if (size === 0) {
+                  stream.close(null);
+                  const merged = new Uint8Array(downloaded);
+                  let offset = 0;
+                  for (const c of chunks) {
+                    merged.set(c, offset);
+                    offset += c.length;
+                  }
+
+                  // Verify & install stage
+                  headingLabel.set_label("Installing Update…");
+                  updateProgressUI({ kind: "installing", release });
+                  statusLabel.set_label(formatUpdateProgressMessage(updateState));
+                  startPulse();
+
+                  if (release.expectedSHA256) {
+                    const actual = checksum.get_string().toLowerCase();
+                    if (actual !== release.expectedSHA256.toLowerCase()) {
+                      closePopupWithError("Downloaded update failed SHA-256 checksum verification.");
+                      return;
+                    }
+                  }
+
+                  const tmpZip = `${GLib.get_tmp_dir()}/tessergrid-update-${Date.now()}.shell-extension.zip`;
+                  GLib.file_set_contents(tmpZip, merged);
+
+                  const installProc = Gio.Subprocess.new(
+                    ["gnome-extensions", "install", "--force", tmpZip],
+                    Gio.SubprocessFlags.STDERR_PIPE,
+                  );
+                  installProc.wait_check_async(null, (_p, waitRes) => {
+                    try {
+                      installProc.wait_check_finish(waitRes);
+                      headingLabel.set_label("Relaunching TesserGrid…");
+                      updateProgressUI({ kind: "relaunching", release });
+                      statusLabel.set_label(formatUpdateProgressMessage(updateState));
+
+                      GLib.timeout_add(GLib.PRIORITY_DEFAULT, 650, () => {
+                        stopPulse();
+                        try {
+                          Gio.Subprocess.new(
+                            [
+                              "sh",
+                              "-c",
+                              `gnome-extensions disable "${this.metadata.uuid}" || true; sleep 0.3; gnome-extensions enable "${this.metadata.uuid}" || true; rm -f "${tmpZip}"`,
+                            ],
+                            Gio.SubprocessFlags.NONE,
+                          );
+                        } catch {
+                          // Ignore shell reload errors
+                        }
+                        progressPopup.destroy();
+                        return GLib.SOURCE_REMOVE;
+                      });
+                    } catch (err) {
+                      closePopupWithError(
+                        `Install failed: ${err instanceof Error ? err.message : String(err)}`,
+                      );
+                    }
+                  });
+                  return;
+                }
+
+                const arr = bytesObj.toArray();
+                chunks.push(arr);
+                checksum.update(arr);
+                downloaded += size;
+
+                const progress = totalBytes ? Math.min(1, downloaded / totalBytes) : null;
+                if (progress !== null) {
+                  stopPulse();
+                  progressBar.fraction = progress;
+                }
+                updateProgressUI({
+                  kind: "downloading",
+                  release,
+                  progress,
+                  downloadedBytes: downloaded,
+                  totalBytes,
+                });
+                statusLabel.set_label(formatUpdateProgressMessage(updateState));
+                readNextChunk();
+              } catch (err) {
+                stream.close(null);
+                closePopupWithError(
+                  `Download interrupted: ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }
+            });
+          };
+
+          readNextChunk();
+        } catch (err) {
+          closePopupWithError(
+            `Download failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      });
+    };
+
+    checkUpdatesBtn.connect("clicked", () => {
+      updateProgressUI({ kind: "checking" });
+      const msg = Soup.Message.new("GET", LINUX_LATEST_RELEASE_API_URL);
+      msg.request_headers.append("Accept", "application/vnd.github+json");
+      msg.request_headers.append("User-Agent", `TesserGrid-Linux/${currentVersionStr}`);
+      soupSession.send_and_read_async(msg, GLib.PRIORITY_DEFAULT, null, (_sess, res) => {
+        try {
+          const bytes = soupSession.send_and_read_finish(res);
+          if (msg.status_code < 200 || msg.status_code >= 300) {
+            updateProgressUI({
+              kind: "failed",
+              message: `GitHub returned HTTP ${msg.status_code}.`,
+            });
+            return;
+          }
+          const jsonText = new TextDecoder().decode(bytes.toArray());
+          const evaluated = evaluateLinuxReleaseJson(jsonText, currentVersionStr, "gnome");
+          updateProgressUI(evaluated);
+        } catch (err) {
+          updateProgressUI({
+            kind: "failed",
+            message: `Update check failed: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      });
+    });
+
+    installUpdateBtn.connect("clicked", () => {
+      if (updateState.kind === "available" && updateState.release.canInstallDirectly) {
+        launchInstallAndRelaunch(updateState.release);
+      }
+    });
+
+    updatesRow.add_suffix(installUpdateBtn);
+    updatesRow.add_suffix(checkUpdatesBtn);
+    aboutGroup.add(updatesRow);
+
     const addLinkRow = (title: string, displayURL: string, url: string) => {
       const row = new Adw.ActionRow({ title, subtitle: displayURL });
       const openBtn = new Gtk.Button({
@@ -1106,11 +2023,15 @@ export default class TesserGridPreferences extends ExtensionPreferences {
             linkedRow.subtitle =
               "Resizing an interior edge realigns adjacent snapped windows in real time.";
             lockRow.active = resetState.settings.lockGridLayout;
+            showWorkspaceNameRow.active = resetState.settings.showWorkspaceNameInMenuBar;
             manualExcludedEntry.text = "";
           } finally {
             suppressSignals = false;
           }
           rebuildExcludedRows();
+          rebuildAppWorkspacesUI();
+          rebuildDesktopsUI();
+          refreshShortcutConflicts();
           window.add_toast(new Adw.Toast({ title: "All options reset to defaults" }));
         },
       );

@@ -5,6 +5,7 @@ import {
   type KWinOverlayViewModel,
   createKWinEngine,
   getKWinShortcutSpecs,
+  getKWinWorkspaceShortcutSpecs,
 } from "../src/kwinEngine.js";
 
 describe("KWinEngine (v0.1.6 parity)", () => {
@@ -168,5 +169,86 @@ describe("KWinEngine (v0.1.6 parity)", () => {
     expect(lastEditor!.activeReadout?.text).toContain("5% SNAP");
     engine.editorEndDividerDrag();
     expect(lastEditor!.activeReadout).toBeNull();
+  });
+
+  it("supports v0.2.0 Hybrid App Workspaces, custom Desktop names, and workspace shortcut specs", () => {
+    const wsSpecs = getKWinWorkspaceShortcutSpecs(8);
+    expect(wsSpecs.filter((s) => s.kind === "workspace")).toHaveLength(8);
+    expect(wsSpecs.filter((s) => s.kind === "clearWorkspace")).toHaveLength(1);
+    expect(wsSpecs.filter((s) => s.kind === "desktop")).toHaveLength(8);
+
+    let lastEditor: KWinEditorViewModel | null = null;
+    const switchedDesktops: string[] = [];
+    const visibilityLog: string[][] = [];
+    const desktops = [
+      { id: "desktop-1", index: 0, name: "Desktop 1", isCurrent: true },
+      { id: "desktop-2", index: 1, name: "Desktop 2", isCurrent: false },
+    ];
+    let activeIdx = 0;
+
+    const host: KWinHostBridge = {
+      getDisplays: () => [
+        {
+          id: "screen-0",
+          name: "DP-1",
+          isPrimary: true,
+          frame: { x: 0, y: 0, width: 1600, height: 900 },
+          workArea: { x: 0, y: 0, width: 1600, height: 900 },
+        },
+      ],
+      getActiveWorkspace: () => desktops[activeIdx]!,
+      getWorkspaces: () => desktops,
+      getFocusedWindow: () => null,
+      getWindowFrame: () => null,
+      setWindowFrame: () => true,
+      switchToWorkspace: (spaceID) => {
+        switchedDesktops.push(spaceID);
+        const idx = desktops.findIndex((d) => d.id === spaceID);
+        if (idx < 0) return false;
+        activeIdx = idx;
+        return true;
+      },
+      applyWorkspaceAppVisibility: (assigned) => {
+        visibilityLog.push(Array.from(assigned));
+      },
+      saveWorkspaceStateJson: () => {},
+      onOverlayChanged: () => {},
+      onToast: () => {},
+      onEditorChanged: (model) => {
+        lastEditor = model;
+      },
+    };
+
+    const engine = createKWinEngine("", host);
+    engine.applyKConfigOverrides({
+      showWorkspaceNameInMenuBar: true,
+      spaceNamesJson: JSON.stringify({ "desktop-1": "Coding", "desktop-2": "Design" }),
+      logicalWorkspacesJson: JSON.stringify([
+        {
+          name: "Work",
+          symbolName: "briefcase.fill",
+          assignedAppIdentifiers: ["code", "konsole"],
+          hideOtherApps: true,
+        },
+      ]),
+    });
+
+    expect(engine.getState().settings.showWorkspaceNameInMenuBar).toBe(true);
+    expect(engine.getMenuBarWorkspaceLabel()).toBe("Coding");
+
+    // Grid Editor HUD displays custom desktop name
+    engine.handleShortcut("toggleGridEditor");
+    expect(lastEditor?.workspaceLabel).toBe("Coding");
+    engine.editorClose();
+
+    // Activate App Workspace by index -> updates indicator and calls visibility bridge
+    expect(engine.activateLogicalWorkspaceByIndex(0, true)).toBe(true);
+    expect(engine.getMenuBarWorkspaceLabel()).toBe("Work");
+    expect(visibilityLog).toEqual([["code", "konsole"]]);
+
+    // Switch Desktop by index -> clears active App Workspace and switches desktop
+    expect(engine.switchToDesktopByIndex(1, true)).toBe(true);
+    expect(switchedDesktops).toEqual(["desktop-2"]);
+    expect(engine.getMenuBarWorkspaceLabel()).toBe("Design");
   });
 });

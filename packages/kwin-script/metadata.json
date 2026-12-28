@@ -11,7 +11,7 @@
     "Id": "tessergrid",
     "License": "GPL-3.0-only",
     "Name": "TesserGrid",
-    "Version": "0.1.1",
+    "Version": "0.2.0",
     "Website": "https://github.com/TesserGrid/tessergrid-linux"
   },
   "X-Plasma-API": "declarativescript",

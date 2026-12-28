@@ -180,6 +180,29 @@ export function parseGtkAccelerator(raw: string): ShortcutBinding | null {
   };
 }
 
+/** Decodes a ShortcutBinding from either a GTK accelerator string or a cross-platform JSON object. */
+export function decodeShortcutBinding(raw: unknown): ShortcutBinding | null {
+  if (typeof raw === "string") {
+    const parsed = parseGtkAccelerator(raw);
+    return parsed && hasAnyModifier(parsed.modifiers) ? parsed : null;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.key !== "string" || obj.key.trim().length === 0) return null;
+  if (!obj.modifiers || typeof obj.modifiers !== "object" || Array.isArray(obj.modifiers)) {
+    return null;
+  }
+  const m = obj.modifiers as Record<string, unknown>;
+  const modifiers: ShortcutModifiers = {
+    control: Boolean(m.control ?? m.ctrl),
+    alt: Boolean(m.alt ?? m.option),
+    shift: Boolean(m.shift),
+    super: Boolean(m.super ?? m.command ?? m.win ?? m.meta),
+  };
+  if (!hasAnyModifier(modifiers)) return null;
+  return { key: obj.key.trim(), modifiers };
+}
+
 export function shortcutBindingsEqual(
   a: ShortcutBinding | undefined,
   b: ShortcutBinding | undefined,
@@ -209,6 +232,60 @@ export function canonicalShortcutKey(binding: ShortcutBinding): string {
 export interface ExternalShortcutEntry {
   readonly label: string;
   readonly binding: ShortcutBinding;
+}
+
+export interface NamedShortcutEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly binding: ShortcutBinding;
+}
+
+/**
+ * Finds conflicting shortcut bindings across arbitrary named TesserGrid entries
+ * (standard actions, App Workspaces, and Desktop shortcuts) plus optional external desktop bindings.
+ */
+export function findAllShortcutConflicts(
+  entries: readonly NamedShortcutEntry[],
+  externalBindings: readonly ExternalShortcutEntry[] = [],
+): Map<string, string[]> {
+  const bySignature = new Map<string, NamedShortcutEntry[]>();
+  for (const entry of entries) {
+    const sig = canonicalShortcutKey(entry.binding);
+    const list = bySignature.get(sig) ?? [];
+    list.push(entry);
+    bySignature.set(sig, list);
+  }
+
+  const externalBySignature = new Map<string, string[]>();
+  for (const ext of externalBindings) {
+    const sig = canonicalShortcutKey(ext.binding);
+    const list = externalBySignature.get(sig) ?? [];
+    list.push(ext.label);
+    externalBySignature.set(sig, list);
+  }
+
+  const conflicts = new Map<string, string[]>();
+  for (const entry of entries) {
+    const sig = canonicalShortcutKey(entry.binding);
+    const reasons: string[] = [];
+
+    const peers = bySignature.get(sig) ?? [];
+    for (const peer of peers) {
+      if (peer.id !== entry.id) {
+        reasons.push(`Duplicates "${peer.label}"`);
+      }
+    }
+
+    const externals = externalBySignature.get(sig) ?? [];
+    for (const label of externals) {
+      reasons.push(`Conflicts with ${label}`);
+    }
+
+    if (reasons.length > 0) {
+      conflicts.set(entry.id, reasons);
+    }
+  }
+  return conflicts;
 }
 
 /**

@@ -1,5 +1,14 @@
 /* TesserGrid GNOME Shell Overlay & Live Grid Editor Styles */
 
+.tessergrid-panel-box {
+  spacing: 5px;
+}
+
+.tessergrid-panel-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .tessergrid-tile {
   background-color: rgba(30, 34, 42, 0.56);
   border: 1.5px solid rgba(53, 132, 228, 0.55);

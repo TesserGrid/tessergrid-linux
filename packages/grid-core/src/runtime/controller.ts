@@ -44,18 +44,31 @@ import {
   removeTrack,
 } from "../models/gridLayout.js";
 import { type SnapTarget, snapTargetsEqual } from "../models/gridTile.js";
-import type { ShortcutAction } from "../models/shortcutBinding.js";
+import {
+  type CreateLogicalWorkspaceInput,
+  type LogicalWorkspace,
+  createLogicalWorkspace,
+  logicalWorkspaceDisplayName,
+} from "../models/logicalWorkspace.js";
+import type { ShortcutAction, ShortcutBinding } from "../models/shortcutBinding.js";
 import type { TrackAxis } from "../models/splitNode.js";
 import { WindowFrameHistory } from "../models/windowFrameHistory.js";
 import {
   type WorkspaceState,
   assignLayout,
   clearWorkspaceAssignment,
+  customNameForSpace,
   deleteLayout,
+  deleteLogicalWorkspace,
+  removeDuplicateShortcuts,
   resetLayoutsToDefaults,
   resetSettingsToDefaults,
   resolveLayoutForWorkspace,
+  setActiveLogicalWorkspace,
+  setCustomSpaceName,
+  setSpaceShortcut,
   upsertLayout,
+  upsertLogicalWorkspace,
 } from "../persistence/workspaceState.js";
 
 /** Connected Linux monitor in global top-left logical coordinates. */
@@ -121,6 +134,17 @@ export interface CompositorAdapter {
   flashSnapFeedback?(display: DisplayInfo, layout: GridLayout, target: SnapTarget): void;
   flashToast?(display: DisplayInfo, title: string, subtitle: string): void;
   toggleGridEditor?(display: DisplayInfo, spaceID: string | null): void;
+  /** Switches the compositor to the native desktop/workspace identified by `spaceID`. */
+  switchToWorkspace?(spaceID: string): boolean;
+  /**
+   * Raises/unminimizes windows belonging to `assignedAppIDs` (and optionally minimizes/hides
+   * other non-excluded windows when `hideOtherApps` is `true`).
+   */
+  applyWorkspaceAppVisibility?(
+    assignedAppIDs: ReadonlySet<string>,
+    hideOtherApps: boolean,
+    excludedAppIDs: ReadonlySet<string>,
+  ): void;
 }
 
 interface SnappedWindowEntry {
@@ -285,6 +309,228 @@ export class TesserGridController {
 
   get customLayouts(): GridLayout[] {
     return getCustomLayouts(this._state.layouts);
+  }
+
+  get logicalWorkspaces(): readonly LogicalWorkspace[] {
+    return this._state.logicalWorkspaces;
+  }
+
+  get activeLogicalWorkspace(): LogicalWorkspace | null {
+    const activeID = this._state.activeLogicalWorkspaceID;
+    if (!activeID) return null;
+    return this._state.logicalWorkspaces.find((w) => w.id === activeID) ?? null;
+  }
+
+  /** Returns the user's custom name for `workspace` if set, otherwise its default label. */
+  displayNameForWorkspace(workspace: WorkspaceInfo): string {
+    return customNameForSpace(this._state, workspace.id) ?? workspace.name;
+  }
+
+  /**
+   * Returns the preferred human-readable workspace label for `displayID`:
+   * prefers an active App Workspace name when set, otherwise the display's active Desktop name.
+   */
+  activeWorkspaceDisplayName(displayID?: string): string | null {
+    const logical = this.activeLogicalWorkspace;
+    if (logical) return logicalWorkspaceDisplayName(logical);
+    const resolvedDisplayID = displayID ?? this.resolveActiveDisplay()?.id;
+    const activeWS = this.adapter.getActiveWorkspace(resolvedDisplayID);
+    if (!activeWS) return null;
+    return this.displayNameForWorkspace(activeWS);
+  }
+
+  /**
+   * Multi-monitor top-bar / menu-bar workspace indicator label.
+   * Displays the active App Workspace name when set, or every monitor's active Desktop
+   * deduplicated in left-to-right display order (e.g. `"Work · Docs"`).
+   */
+  menuBarWorkspaceLabel(): string | null {
+    const logical = this.activeLogicalWorkspace;
+    if (logical) return logicalWorkspaceDisplayName(logical);
+    const ordered = orderedDisplays(this.adapter.getDisplays());
+    if (ordered.length === 0) return this.activeWorkspaceDisplayName();
+
+    const seenSpaceIDs = new Set<string>();
+    const labels: string[] = [];
+    for (const display of ordered) {
+      const ws = this.adapter.getActiveWorkspace(display.id);
+      if (!ws || seenSpaceIDs.has(ws.id)) continue;
+      seenSpaceIDs.add(ws.id);
+      labels.push(this.displayNameForWorkspace(ws));
+    }
+    return labels.length > 0 ? labels.join(" · ") : this.activeWorkspaceDisplayName();
+  }
+
+  // MARK: - Hybrid App Workspaces & Desktop Names / Shortcuts
+
+  setCustomSpaceName(spaceID: string, name: string | null): void {
+    const next = setCustomSpaceName(this._state, spaceID, name);
+    if (next === this._state) return;
+    this._state = next;
+    this.adapter.persistState(this._state);
+  }
+
+  setSpaceShortcut(spaceID: string, binding: ShortcutBinding | null): void {
+    let next = this._state;
+    if (binding) {
+      next = removeDuplicateShortcuts(next, binding, { spaceID });
+    }
+    next = setSpaceShortcut(next, spaceID, binding);
+    this._state = next;
+    this.adapter.persistState(this._state);
+  }
+
+  setShortcut(action: ShortcutAction, binding: ShortcutBinding | null): void {
+    let next = this._state;
+    if (binding) {
+      next = removeDuplicateShortcuts(next, binding, { action });
+    }
+    const nextShortcuts = { ...next.settings.shortcuts };
+    if (binding) {
+      nextShortcuts[action] = binding;
+    } else {
+      delete nextShortcuts[action];
+    }
+    this._state = {
+      ...next,
+      settings: { ...next.settings, shortcuts: nextShortcuts },
+    };
+    this.adapter.persistState(this._state);
+  }
+
+  createLogicalWorkspace(input: CreateLogicalWorkspaceInput): LogicalWorkspace {
+    const workspace = createLogicalWorkspace(input);
+    let next = this._state;
+    if (workspace.shortcut) {
+      next = removeDuplicateShortcuts(next, workspace.shortcut, { workspaceID: workspace.id });
+    }
+    next = upsertLogicalWorkspace(next, workspace);
+    this._state = next;
+    this.adapter.persistState(this._state);
+    return this._state.logicalWorkspaces.find((w) => w.id === workspace.id) ?? workspace;
+  }
+
+  updateLogicalWorkspace(workspace: LogicalWorkspace): void {
+    let next = this._state;
+    if (workspace.shortcut) {
+      next = removeDuplicateShortcuts(next, workspace.shortcut, { workspaceID: workspace.id });
+    }
+    next = upsertLogicalWorkspace(next, workspace);
+    this._state = next;
+    this.adapter.persistState(this._state);
+  }
+
+  setLogicalWorkspaceShortcut(workspaceID: string, binding: ShortcutBinding | null): void {
+    const existing = this._state.logicalWorkspaces.find((w) => w.id === workspaceID);
+    if (!existing) return;
+    let next = this._state;
+    if (binding) {
+      next = removeDuplicateShortcuts(next, binding, { workspaceID });
+    }
+    next = upsertLogicalWorkspace(next, { ...existing, shortcut: binding });
+    this._state = next;
+    this.adapter.persistState(this._state);
+  }
+
+  deleteLogicalWorkspace(workspaceID: string): boolean {
+    const next = deleteLogicalWorkspace(this._state, workspaceID);
+    if (!next) return false;
+    this._state = next;
+    this.adapter.persistState(this._state);
+    return true;
+  }
+
+  clearActiveLogicalWorkspace(): void {
+    const next = setActiveLogicalWorkspace(this._state, null);
+    if (next === this._state) return;
+    this._state = next;
+    this.adapter.persistState(this._state);
+  }
+
+  /**
+   * Activates a named App Workspace: applies its grid layout (if configured), raises its
+   * assigned apps (optionally hiding/minimizing other non-excluded apps), and flashes toast feedback.
+   */
+  activateLogicalWorkspace(workspaceID: string, showFeedback = true): boolean {
+    const workspace = this._state.logicalWorkspaces.find((w) => w.id === workspaceID);
+    if (!workspace) return false;
+
+    const targetDisplay = this.resolveActiveDisplay();
+    this._state = setActiveLogicalWorkspace(this._state, workspace.id);
+
+    let appliedLayout: GridLayout | null = null;
+    if (workspace.layoutID) {
+      const matched = this._state.layouts.find((l) => l.id === workspace.layoutID) ?? null;
+      if (matched) {
+        appliedLayout = matched;
+        const spaceID = targetDisplay
+          ? (this.adapter.getActiveWorkspace(targetDisplay.id)?.id ?? null)
+          : null;
+        this.selectLayout(matched.id, targetDisplay?.id, spaceID);
+      } else {
+        this.adapter.persistState(this._state);
+      }
+    } else {
+      this.adapter.persistState(this._state);
+    }
+
+    const assignedSet = new Set(workspace.assignedAppIdentifiers);
+    if (assignedSet.size > 0) {
+      const excludedSet = new Set(this._state.settings.excludedAppIdentifiers);
+      this.adapter.applyWorkspaceAppVisibility?.(
+        assignedSet,
+        workspace.hideOtherApps,
+        excludedSet,
+      );
+    }
+
+    if (showFeedback && targetDisplay) {
+      const parts: string[] = [];
+      if (appliedLayout) parts.push(appliedLayout.name);
+      if (assignedSet.size > 0) {
+        parts.push(assignedSet.size === 1 ? "1 app" : `${assignedSet.size} apps`);
+      }
+      this.adapter.flashToast?.(
+        targetDisplay,
+        logicalWorkspaceDisplayName(workspace),
+        parts.join(" • "),
+      );
+    }
+    return true;
+  }
+
+  /**
+   * Switches the desktop environment to the native workspace/desktop identified by `spaceID`,
+   * clearing any active App Workspace so indicators reflect the destination desktop.
+   */
+  switchToDesktopWorkspace(spaceID: string, showFeedback = true): boolean {
+    if (this._state.activeLogicalWorkspaceID !== null) {
+      this._state = setActiveLogicalWorkspace(this._state, null);
+      this.adapter.persistState(this._state);
+    }
+
+    const targetDisplay = this.resolveActiveDisplay();
+    const activeWS = this.adapter.getActiveWorkspace(targetDisplay?.id);
+    const allWorkspaces = this.adapter.getWorkspaces?.(targetDisplay?.id) ?? [];
+    const targetWS = allWorkspaces.find((w) => w.id === spaceID) ?? (activeWS?.id === spaceID ? activeWS : null);
+
+    if (activeWS?.id === spaceID) {
+      if (showFeedback && targetDisplay) {
+        const title = targetWS ? this.displayNameForWorkspace(targetWS) : (customNameForSpace(this._state, spaceID) ?? "Workspace");
+        this.adapter.flashToast?.(targetDisplay, title, "Already active");
+      }
+      return true;
+    }
+
+    const switched = this.adapter.switchToWorkspace?.(spaceID) ?? false;
+    if (switched && showFeedback && targetDisplay) {
+      const title = targetWS
+        ? this.displayNameForWorkspace(targetWS)
+        : (customNameForSpace(this._state, spaceID) ?? "Workspace");
+      const layout = resolveLayoutForWorkspace(this._state, targetDisplay.id, spaceID);
+      this.adapter.flashToast?.(targetDisplay, title, layout.name);
+    }
+    return switched;
   }
 
   get isGridEditorOpen(): boolean {
@@ -539,7 +785,8 @@ export class TesserGridController {
     this.selectLayout(nextLayout.id, targetDisplay.id, spaceID);
 
     if (showFeedback) {
-      const spacePrefix = activeWorkspace?.name ? `${activeWorkspace.name} • ` : "";
+      const label = this.activeWorkspaceDisplayName(targetDisplay.id);
+      const spacePrefix = label ? `${label} • ` : "";
       const summary = isMosaicLayout(nextLayout)
         ? `Dynamic Mosaic • ${getLayoutSummaryLabel(nextLayout)}`
         : `${getRowCount(nextLayout)} rows × ${getColumnCount(nextLayout)} columns`;
@@ -801,7 +1048,7 @@ export class TesserGridController {
         isSweepSpanning: isSweeping,
         triggerModifier: settings.dragTrigger,
         sweepModifierLabel: sweep.label,
-        workspaceName: workspace?.name ?? null,
+        workspaceName: this.activeWorkspaceDisplayName(display.id),
         isGridLocked: settings.lockGridLayout,
       });
     }

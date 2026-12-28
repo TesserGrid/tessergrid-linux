@@ -1,6 +1,6 @@
 {
   "name": "@tessergrid/gnome-extension",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
   "description": "TesserGrid GNOME Shell extension (Wayland & X11) powered by @tessergrid/grid-core.",
   "license": "GPL-3.0-only",

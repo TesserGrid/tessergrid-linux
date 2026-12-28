@@ -137,6 +137,8 @@ export interface AppSettings {
   readonly enableDividerAutoSpan: boolean;
   readonly enableLinkedWindowResizing: boolean;
   readonly lockGridLayout: boolean;
+  /** When `true`, displays the active App Workspace or custom Desktop names in the top bar / panel. */
+  readonly showWorkspaceNameInMenuBar: boolean;
   readonly launchAtLogin: boolean;
   /** Linux WM_CLASS / desktop application IDs ignored by drag-to-snap and shortcuts. */
   readonly excludedAppIdentifiers: readonly string[];
@@ -158,6 +160,7 @@ export function createDefaultAppSettings(
     enableDividerAutoSpan: overrides.enableDividerAutoSpan ?? true,
     enableLinkedWindowResizing: overrides.enableLinkedWindowResizing ?? true,
     lockGridLayout: overrides.lockGridLayout ?? false,
+    showWorkspaceNameInMenuBar: overrides.showWorkspaceNameInMenuBar ?? false,
     launchAtLogin: overrides.launchAtLogin ?? false,
     excludedAppIdentifiers: overrides.excludedAppIdentifiers
       ? [...overrides.excludedAppIdentifiers]
@@ -238,6 +241,10 @@ export function decodeAppSettings(raw: unknown): AppSettings {
         : true,
     lockGridLayout:
       typeof obj.lockGridLayout === "boolean" ? obj.lockGridLayout : false,
+    showWorkspaceNameInMenuBar:
+      typeof obj.showWorkspaceNameInMenuBar === "boolean"
+        ? obj.showWorkspaceNameInMenuBar
+        : false,
     launchAtLogin:
       typeof obj.launchAtLogin === "boolean" ? obj.launchAtLogin : false,
     excludedAppIdentifiers,

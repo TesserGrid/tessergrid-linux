@@ -2,9 +2,11 @@ import {
   ALL_NEW_LAYOUT_TEMPLATES,
   ALL_SHORTCUT_ACTIONS,
   type CompositorAdapter,
+  type CreateLogicalWorkspaceInput,
   type DisplayInfo,
   GridEditorSession,
   type GridLayout,
+  type LogicalWorkspace,
   type ManagedWindowInfo,
   type ModifierState,
   type NewLayoutTemplate,
@@ -21,6 +23,7 @@ import {
   type WorkspaceState,
   cellSpanColumnCount,
   cellSpanRowCount,
+  decodeLogicalWorkspace,
   defaultLinuxShortcuts,
   disambiguatedDisplayName,
   dividerPositions,
@@ -47,9 +50,16 @@ import {
 export interface KWinHostBridge {
   getDisplays(): DisplayInfo[];
   getActiveWorkspace(displayID?: string): WorkspaceInfo | null;
+  getWorkspaces?(displayID?: string): WorkspaceInfo[];
   getFocusedWindow(): ManagedWindowInfo | null;
   getWindowFrame(windowID: string): Rect | null;
   setWindowFrame(windowID: string, frame: Rect): boolean;
+  switchToWorkspace?(spaceID: string): boolean;
+  applyWorkspaceAppVisibility?(
+    assignedAppIDs: ReadonlySet<string>,
+    hideOtherApps: boolean,
+    excludedAppIDs: ReadonlySet<string>,
+  ): void;
   saveWorkspaceStateJson(json: string): void;
   onOverlayChanged(model: KWinOverlayViewModel | null): void;
   onToast(display: DisplayInfo, title: string, subtitle: string): void;
@@ -170,6 +180,14 @@ export interface KWinShortcutSpec {
   readonly defaultKey: string;
 }
 
+export interface KWinWorkspaceShortcutSpec {
+  readonly kind: "workspace" | "clearWorkspace" | "desktop";
+  readonly index: number;
+  readonly id: string;
+  readonly title: string;
+  readonly defaultKey: string;
+}
+
 export function getKWinShortcutSpecs(): KWinShortcutSpec[] {
   const defaults = defaultLinuxShortcuts();
   return ALL_SHORTCUT_ACTIONS.map((action) => ({
@@ -178,6 +196,36 @@ export function getKWinShortcutSpecs(): KWinShortcutSpec[] {
     title: `TesserGrid: ${SHORTCUT_ACTION_METADATA[action].title}`,
     defaultKey: toKdeShortcut(defaults[action]),
   }));
+}
+
+export function getKWinWorkspaceShortcutSpecs(slotCount = 8): KWinWorkspaceShortcutSpec[] {
+  const specs: KWinWorkspaceShortcutSpec[] = [];
+  for (let i = 0; i < slotCount; i += 1) {
+    specs.push({
+      kind: "workspace",
+      index: i,
+      id: `tessergrid_workspace_${i + 1}`,
+      title: `TesserGrid: Activate App Workspace ${i + 1}`,
+      defaultKey: "",
+    });
+  }
+  specs.push({
+    kind: "clearWorkspace",
+    index: -1,
+    id: "tessergrid_workspace_clear",
+    title: "TesserGrid: Clear Active App Workspace",
+    defaultKey: "",
+  });
+  for (let i = 0; i < slotCount; i += 1) {
+    specs.push({
+      kind: "desktop",
+      index: i,
+      id: `tessergrid_desktop_${i + 1}`,
+      title: `TesserGrid: Switch to Desktop ${i + 1}`,
+      defaultKey: "",
+    });
+  }
+  return specs;
 }
 
 function formatTargetTitle(target: SnapTarget, tiles: readonly ResolvedTile[]): string {
@@ -498,9 +546,13 @@ export function createKWinEngine(
   const adapter: CompositorAdapter = {
     getDisplays: () => host.getDisplays(),
     getActiveWorkspace: (displayID) => host.getActiveWorkspace(displayID),
+    getWorkspaces: (displayID) => host.getWorkspaces?.(displayID) ?? [],
     getFocusedWindow: () => host.getFocusedWindow(),
     getWindowFrame: (windowID) => host.getWindowFrame(windowID),
     setWindowFrame: (windowID, frame) => host.setWindowFrame(windowID, frame),
+    switchToWorkspace: (spaceID) => host.switchToWorkspace?.(spaceID) ?? false,
+    applyWorkspaceAppVisibility: (assignedAppIDs, hideOtherApps, excludedAppIDs) =>
+      host.applyWorkspaceAppVisibility?.(assignedAppIDs, hideOtherApps, excludedAppIDs),
     persistState: (state) => host.saveWorkspaceStateJson(serializeWorkspaceStateJson(state)),
     showDragOverlay: (overlay) => host.onOverlayChanged(buildOverlayViewModel(overlay, false)),
     hideOverlay: () => host.onOverlayChanged(null),
@@ -514,7 +566,7 @@ export function createKWinEngine(
             isSweepSpanning: false,
             triggerModifier: "none",
             sweepModifierLabel: "Alt",
-            workspaceName: host.getActiveWorkspace(display.id)?.name ?? null,
+            workspaceName: controller.activeWorkspaceDisplayName(display.id),
             isGridLocked: controller.state.settings.lockGridLayout,
           },
           true,
@@ -538,7 +590,7 @@ export function createKWinEngine(
       editorSession = new GridEditorSession({
         displays: displays.length > 0 ? displays : [display],
         targetDisplay: display,
-        workspaceLabel: ws?.name ?? null,
+        workspaceLabel: ws ? controller.displayNameForWorkspace(ws) : null,
         allLayouts: controller.state.layouts,
         initialLayout,
         callbacks: {
@@ -550,7 +602,11 @@ export function createKWinEngine(
               nextDisplay.id,
               editorSpaceID,
             );
-            editorSession?.loadDisplay(nextDisplay, nextLayout, nextWS?.name ?? null);
+            editorSession?.loadDisplay(
+              nextDisplay,
+              nextLayout,
+              nextWS ? controller.displayNameForWorkspace(nextWS) : null,
+            );
             emitEditor();
           },
           onSaveAndApply: (saved, targetDisplay) => {
@@ -590,7 +646,10 @@ export function createKWinEngine(
       dividerSpanThreshold?: number;
       enableLinkedWindowResizing?: boolean;
       lockGridLayout?: boolean;
+      showWorkspaceNameInMenuBar?: boolean;
       excludedAppIdentifiers?: string;
+      spaceNamesJson?: string;
+      logicalWorkspacesJson?: string;
     }): void {
       const current = controller.state;
       const excluded =
@@ -601,9 +660,56 @@ export function createKWinEngine(
               .filter(Boolean)
           : current.settings.excludedAppIdentifiers;
 
+      let spaceNames = current.spaceNames;
+      if (typeof cfg.spaceNamesJson === "string" && cfg.spaceNamesJson.trim().length > 0) {
+        try {
+          const parsed = JSON.parse(cfg.spaceNamesJson) as Record<string, unknown>;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            const nextNames: Record<string, string> = {};
+            for (const [k, v] of Object.entries(parsed)) {
+              if (typeof v === "string" && v.trim().length > 0 && k.trim().length > 0) {
+                nextNames[k.trim()] = v.trim();
+              }
+            }
+            spaceNames = nextNames;
+          }
+        } catch {
+          // Ignore malformed JSON in KConfig
+        }
+      }
+
+      let logicalWorkspaces = current.logicalWorkspaces;
+      if (
+        typeof cfg.logicalWorkspacesJson === "string" &&
+        cfg.logicalWorkspacesJson.trim().length > 0
+      ) {
+        try {
+          const parsed = JSON.parse(cfg.logicalWorkspacesJson) as unknown;
+          if (Array.isArray(parsed)) {
+            const decoded: LogicalWorkspace[] = [];
+            for (const item of parsed) {
+              const ws = decodeLogicalWorkspace(item);
+              if (ws) decoded.push(ws);
+            }
+            logicalWorkspaces = decoded;
+          }
+        } catch {
+          // Ignore malformed JSON in KConfig
+        }
+      }
+
+      const activeLogicalWorkspaceID =
+        current.activeLogicalWorkspaceID &&
+        logicalWorkspaces.some((w) => w.id === current.activeLogicalWorkspaceID)
+          ? current.activeLogicalWorkspaceID
+          : null;
+
       controller.replaceState(
         {
           ...current,
+          spaceNames,
+          logicalWorkspaces,
+          activeLogicalWorkspaceID,
           settings: {
             ...current.settings,
             enableDragToSnap: cfg.enableDragToSnap ?? current.settings.enableDragToSnap,
@@ -624,11 +730,45 @@ export function createKWinEngine(
             enableLinkedWindowResizing:
               cfg.enableLinkedWindowResizing ?? current.settings.enableLinkedWindowResizing,
             lockGridLayout: cfg.lockGridLayout ?? current.settings.lockGridLayout,
+            showWorkspaceNameInMenuBar:
+              cfg.showWorkspaceNameInMenuBar ?? current.settings.showWorkspaceNameInMenuBar,
             excludedAppIdentifiers: excluded,
           },
         },
         false,
       );
+    },
+    getMenuBarWorkspaceLabel(): string | null {
+      return controller.menuBarWorkspaceLabel();
+    },
+    createLogicalWorkspace(input: CreateLogicalWorkspaceInput): LogicalWorkspace {
+      return controller.createLogicalWorkspace(input);
+    },
+    deleteLogicalWorkspace(id: string): boolean {
+      return controller.deleteLogicalWorkspace(id);
+    },
+    activateLogicalWorkspace(id: string, showFeedback = true): boolean {
+      return controller.activateLogicalWorkspace(id, showFeedback);
+    },
+    activateLogicalWorkspaceByIndex(index: number, showFeedback = true): boolean {
+      const ws = controller.logicalWorkspaces[index];
+      if (!ws) return false;
+      return controller.activateLogicalWorkspace(ws.id, showFeedback);
+    },
+    clearActiveLogicalWorkspace(): void {
+      controller.clearActiveLogicalWorkspace();
+    },
+    setCustomSpaceName(spaceID: string, name: string | null): void {
+      controller.setCustomSpaceName(spaceID, name);
+    },
+    switchToDesktopWorkspace(spaceID: string, showFeedback = true): boolean {
+      return controller.switchToDesktopWorkspace(spaceID, showFeedback);
+    },
+    switchToDesktopByIndex(index: number, showFeedback = true): boolean {
+      const all = host.getWorkspaces?.() ?? [];
+      const target = all[index];
+      if (!target) return false;
+      return controller.switchToDesktopWorkspace(target.id, showFeedback);
     },
     beginMoveDrag(win: ManagedWindowInfo): boolean {
       return controller.beginMoveDrag(win);

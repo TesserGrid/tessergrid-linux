@@ -14,6 +14,10 @@
       <default>""</default>
       <summary>One-shot request from Preferences to open the Interactive Grid Editor</summary>
     </key>
+    <key name="activate-workspace-request" type="s">
+      <default>""</default>
+      <summary>One-shot request from Preferences to activate an App Workspace or switch Desktop</summary>
+    </key>
 
     <key name="move-left" type="as">
       <default>['&lt;Control&gt;&lt;Super&gt;Left']</default>
@@ -94,5 +98,31 @@
       <default>['&lt;Super&gt;&lt;Alt&gt;l']</default>
       <summary>Toggle Lock Grid Layout</summary>
     </key>
+
+    <key name="workspace-shortcut-0" type="as"><default>[]</default><summary>App Workspace Shortcut Slot 1</summary></key>
+    <key name="workspace-shortcut-1" type="as"><default>[]</default><summary>App Workspace Shortcut Slot 2</summary></key>
+    <key name="workspace-shortcut-2" type="as"><default>[]</default><summary>App Workspace Shortcut Slot 3</summary></key>
+    <key name="workspace-shortcut-3" type="as"><default>[]</default><summary>App Workspace Shortcut Slot 4</summary></key>
+    <key name="workspace-shortcut-4" type="as"><default>[]</default><summary>App Workspace Shortcut Slot 5</summary></key>
+    <key name="workspace-shortcut-5" type="as"><default>[]</default><summary>App Workspace Shortcut Slot 6</summary></key>
+    <key name="workspace-shortcut-6" type="as"><default>[]</default><summary>App Workspace Shortcut Slot 7</summary></key>
+    <key name="workspace-shortcut-7" type="as"><default>[]</default><summary>App Workspace Shortcut Slot 8</summary></key>
+    <key name="workspace-shortcut-8" type="as"><default>[]</default><summary>App Workspace Shortcut Slot 9</summary></key>
+    <key name="workspace-shortcut-9" type="as"><default>[]</default><summary>App Workspace Shortcut Slot 10</summary></key>
+    <key name="workspace-shortcut-10" type="as"><default>[]</default><summary>App Workspace Shortcut Slot 11</summary></key>
+    <key name="workspace-shortcut-11" type="as"><default>[]</default><summary>App Workspace Shortcut Slot 12</summary></key>
+
+    <key name="desktop-shortcut-0" type="as"><default>[]</default><summary>Desktop Shortcut Slot 1</summary></key>
+    <key name="desktop-shortcut-1" type="as"><default>[]</default><summary>Desktop Shortcut Slot 2</summary></key>
+    <key name="desktop-shortcut-2" type="as"><default>[]</default><summary>Desktop Shortcut Slot 3</summary></key>
+    <key name="desktop-shortcut-3" type="as"><default>[]</default><summary>Desktop Shortcut Slot 4</summary></key>
+    <key name="desktop-shortcut-4" type="as"><default>[]</default><summary>Desktop Shortcut Slot 5</summary></key>
+    <key name="desktop-shortcut-5" type="as"><default>[]</default><summary>Desktop Shortcut Slot 6</summary></key>
+    <key name="desktop-shortcut-6" type="as"><default>[]</default><summary>Desktop Shortcut Slot 7</summary></key>
+    <key name="desktop-shortcut-7" type="as"><default>[]</default><summary>Desktop Shortcut Slot 8</summary></key>
+    <key name="desktop-shortcut-8" type="as"><default>[]</default><summary>Desktop Shortcut Slot 9</summary></key>
+    <key name="desktop-shortcut-9" type="as"><default>[]</default><summary>Desktop Shortcut Slot 10</summary></key>
+    <key name="desktop-shortcut-10" type="as"><default>[]</default><summary>Desktop Shortcut Slot 11</summary></key>
+    <key name="desktop-shortcut-11" type="as"><default>[]</default><summary>Desktop Shortcut Slot 12</summary></key>
   </schema>
 </schemalist>

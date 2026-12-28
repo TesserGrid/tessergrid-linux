@@ -122,6 +122,54 @@ export class X11CompositorAdapter implements CompositorAdapter {
     return runCmd("wmctrl", ["-i", "-r", windowID, "-e", spec]) !== null;
   }
 
+  switchToWorkspace(spaceID: string): boolean {
+    const match = /^x11-desktop-(\d+)$/.exec(spaceID);
+    if (!match) return false;
+    const idx = Number.parseInt(match[1]!, 10);
+    if (!Number.isInteger(idx) || idx < 0) return false;
+    return runCmd("wmctrl", ["-s", String(idx)]) !== null;
+  }
+
+  applyWorkspaceAppVisibility(
+    assignedAppIDs: ReadonlySet<string>,
+    hideOtherApps: boolean,
+    excludedAppIDs: ReadonlySet<string>,
+  ): void {
+    const listRaw = runCmd("wmctrl", ["-lx"]);
+    if (!listRaw) return;
+    const assignedLower = new Set(Array.from(assignedAppIDs, (id) => id.trim().toLowerCase()));
+    const excludedLower = new Set(Array.from(excludedAppIDs, (id) => id.trim().toLowerCase()));
+
+    let firstActivated = false;
+    for (const line of listRaw.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      // wmctrl -lx format: <winID> <desktop> <wm_class> <host> <title...>
+      const parts = trimmed.split(/\s+/);
+      if (parts.length < 3) continue;
+      const winID = parts[0]!;
+      const desktop = Number.parseInt(parts[1]!, 10);
+      if (desktop === -1) continue; // sticky panels / docks
+      const wmClassRaw = parts[2]!;
+      const classTokens = wmClassRaw
+        .split(".")
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean);
+      const matches = (set: Set<string>) =>
+        set.has(wmClassRaw.toLowerCase()) || classTokens.some((t) => set.has(t));
+
+      if (matches(assignedLower)) {
+        runCmd("wmctrl", ["-i", "-r", winID, "-b", "remove,hidden"]);
+        if (!firstActivated) {
+          runCmd("wmctrl", ["-i", "-a", winID]);
+          firstActivated = true;
+        }
+      } else if (hideOtherApps && !matches(excludedLower)) {
+        runCmd("xdotool", ["windowminimize", winID]);
+      }
+    }
+  }
+
   persistState(state: WorkspaceState): void {
     this.store.save(state);
   }

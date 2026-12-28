@@ -28,7 +28,16 @@
     <entry name="lockGridLayout" type="Bool">
       <default>false</default>
     </entry>
+    <entry name="showWorkspaceNameInMenuBar" type="Bool">
+      <default>false</default>
+    </entry>
     <entry name="excludedAppIdentifiers" type="String">
+      <default></default>
+    </entry>
+    <entry name="spaceNamesJson" type="String">
+      <default></default>
+    </entry>
+    <entry name="logicalWorkspacesJson" type="String">
       <default></default>
     </entry>
   </group>

@@ -13,12 +13,76 @@ declare module "gi://GLib" {
     export const SOURCE_REMOVE: boolean;
     export function timeout_add(priority: number, intervalMs: number, cb: () => boolean): number;
     export const Source: { remove(id: number): boolean };
+    export function get_tmp_dir(): string;
+    export function file_set_contents(filename: string, contents: Uint8Array): boolean;
+    export const ChecksumType: { SHA256: number };
+    export class Checksum {
+      static new(type: number): Checksum;
+      update(data: Uint8Array): void;
+      get_string(): string;
+    }
+    export interface Bytes {
+      get_size(): number;
+      toArray(): Uint8Array;
+    }
   }
   export default GLib;
 }
 
+declare module "gi://Soup" {
+  namespace Soup {
+    export interface MessageHeaders {
+      append(name: string, value: string): void;
+      get_content_length(): number;
+    }
+    export class Message {
+      static new(method: string, uri: string): Message;
+      readonly request_headers: MessageHeaders;
+      readonly response_headers: MessageHeaders;
+      readonly status_code: number;
+    }
+    export class Session {
+      constructor();
+      send_async(
+        msg: Message,
+        ioPriority: number,
+        cancellable: null,
+        cb: (source: Session, res: unknown) => void,
+      ): void;
+      send_finish(res: unknown): import("gi://Gio").default.InputStream;
+      send_and_read_async(
+        msg: Message,
+        ioPriority: number,
+        cancellable: null,
+        cb: (source: Session, res: unknown) => void,
+      ): void;
+      send_and_read_finish(res: unknown): import("gi://GLib").default.Bytes;
+    }
+  }
+  export default Soup;
+}
+
 declare module "gi://Gio" {
   namespace Gio {
+    export interface InputStream {
+      read_bytes_async(
+        count: number,
+        ioPriority: number,
+        cancellable: null,
+        cb: (source: InputStream, res: unknown) => void,
+      ): void;
+      read_bytes_finish(res: unknown): import("gi://GLib").default.Bytes;
+      close(cancellable: null): boolean;
+    }
+    export const SubprocessFlags: { NONE: number; STDERR_PIPE: number; STDOUT_PIPE: number };
+    export class Subprocess {
+      static new(argv: string[], flags: number): Subprocess;
+      wait_check_async(
+        cancellable: null,
+        cb: (source: Subprocess, res: unknown) => void,
+      ): void;
+      wait_check_finish(res: unknown): boolean;
+    }
     export interface GioSettings {
       get_string(key: string): string;
       set_string(key: string, value: string): boolean;
@@ -91,6 +155,10 @@ declare module "gi://Meta" {
       maximized_horizontally?(): boolean;
       maximized_vertically?(): boolean;
       unmaximize(flags?: number): void;
+      minimize(): void;
+      unminimize(): void;
+      activate(timestamp: number): void;
+      minimized?: boolean;
       move_resize_frame(userOp: boolean, x: number, y: number, w: number, h: number): void;
       connect(signal: string, cb: (...args: unknown[]) => void): number;
       disconnect(id: number): void;
@@ -260,8 +328,44 @@ declare module "gi://Gtk" {
       set_label(label: string): void;
     }
     export class Box {
-      constructor(opts?: { orientation?: number; spacing?: number });
+      constructor(opts?: {
+        orientation?: number;
+        spacing?: number;
+        margin_top?: number;
+        margin_bottom?: number;
+        margin_start?: number;
+        margin_end?: number;
+      });
       append(child: unknown): void;
+    }
+    export class Label {
+      constructor(opts?: {
+        label?: string;
+        xalign?: number;
+        wrap?: boolean;
+        css_classes?: string[];
+      });
+      label: string;
+      set_label(text: string): void;
+    }
+    export class ProgressBar {
+      constructor(opts?: { hexpand?: boolean; show_text?: boolean });
+      fraction: number;
+      pulse(): void;
+    }
+    export class Window {
+      constructor(opts?: {
+        title?: string;
+        transient_for?: unknown;
+        modal?: boolean;
+        resizable?: boolean;
+        deletable?: boolean;
+        default_width?: number;
+        child?: unknown;
+      });
+      present(): void;
+      close(): void;
+      destroy(): void;
     }
     export interface CairoContext {
       setSourceRGBA(r: number, g: number, b: number, a: number): void;
@@ -330,6 +434,7 @@ declare module "gi://Adw" {
     export class PreferencesPage {
       constructor(opts: { title: string; icon_name?: string });
       add(group: unknown): void;
+      remove(group: unknown): void;
     }
     export class PreferencesGroup {
       constructor(opts?: { title?: string; description?: string; visible?: boolean });
@@ -374,6 +479,7 @@ declare module "gi://Adw" {
     export class EntryRow {
       constructor(opts: { title: string; text?: string });
       text: string;
+      add_prefix(widget: unknown): void;
       add_suffix(widget: unknown): void;
       connect(signal: string, cb: () => void): number;
     }
@@ -477,10 +583,18 @@ declare const global: {
     get_active_workspace_index(): number;
     get_active_workspace(): {
       index(): number;
+      activate(timestamp: number): void;
       get_work_area_for_monitor(monitorIndex: number): import("gi://Meta").default.MetaRectangle;
     };
+    get_workspace_by_index(index: number): {
+      index(): number;
+      activate(timestamp: number): void;
+      get_work_area_for_monitor(monitorIndex: number): import("gi://Meta").default.MetaRectangle;
+    } | null;
     connect(signal: string, cb: (...args: unknown[]) => void): number;
     disconnect(id: number): void;
   };
+  get_window_actors(): Array<{ meta_window?: import("gi://Meta").default.MetaWindow }>;
+  get_current_time(): number;
   get_pointer(): [number, number, number];
 };
