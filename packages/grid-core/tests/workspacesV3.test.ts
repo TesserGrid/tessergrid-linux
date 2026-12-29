@@ -150,7 +150,7 @@ describe("Schema v3: Hybrid App Workspaces, Custom Desktop Names & Multi-Monitor
     });
 
     const parsed = parseWorkspaceStateJson(macosV3Json);
-    expect(parsed.schemaVersion).toBe(3);
+    expect(parsed.schemaVersion).toBe(4);
     expect(parsed.settings.showWorkspaceNameInMenuBar).toBe(true);
     expect(parsed.spaceNames).toEqual({ "SPACE-A": "Engineering" });
     expect(parsed.spaceShortcuts["SPACE-A"]?.modifiers.alt).toBe(true);

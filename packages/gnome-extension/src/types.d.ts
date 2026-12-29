@@ -191,6 +191,10 @@ declare module "gi://Meta" {
       unminimize(): void;
       activate(timestamp: number): void;
       minimized?: boolean;
+      is_fullscreen?(): boolean;
+      get_monitor?(): number;
+      get_workspace?(): { index(): number } | null;
+      change_workspace_by_index?(index: number, append: boolean): void;
       move_resize_frame(userOp: boolean, x: number, y: number, w: number, h: number): void;
       connect(signal: string, cb: (...args: unknown[]) => void): number;
       disconnect(id: number): void;
@@ -245,6 +249,7 @@ declare module "gi://Clutter" {
     export const KEY_Escape: number;
     export const KEY_Return: number;
     export const KEY_KP_Enter: number;
+    export const KEY_space: number;
     export const KEY_Tab: number;
     export const KEY_ISO_Left_Tab: number;
     export const KEY_Left: number;
@@ -257,6 +262,7 @@ declare module "gi://Clutter" {
     export const KEY_Z: number;
     export const KEY_y: number;
     export const KEY_Y: number;
+    export const keyval_to_unicode: ((keyval: number) => number) | undefined;
   }
   export default Clutter;
 }
@@ -507,6 +513,7 @@ declare module "gi://Adw" {
       active: boolean;
       sensitive: boolean;
       subtitle: string;
+      add_suffix(widget: unknown): void;
       connect(signal: string, cb: () => void): number;
     }
     export class ComboRow {

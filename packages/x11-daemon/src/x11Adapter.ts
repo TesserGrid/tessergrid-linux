@@ -97,6 +97,52 @@ export class X11CompositorAdapter implements CompositorAdapter {
     };
   }
 
+  getVisibleWindows(displayID: string): ManagedWindowInfo[] {
+    const displays = this.getDisplays();
+    const targetDisplay = displays.find((d) => d.id === displayID);
+    const currentDeskRaw = runCmd("xprop", ["-root", "_NET_CURRENT_DESKTOP"]);
+    const currentDesk = currentDeskRaw ? parseXpropCardinal(currentDeskRaw) : null;
+    const listRaw = runCmd("wmctrl", ["-lxG"]);
+    if (!listRaw) return [];
+
+    const results: ManagedWindowInfo[] = [];
+    for (const line of listRaw.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      // wmctrl -lxG: <winID> <desktop> <x> <y> <w> <h> <wm_class> <host> <title...>
+      const parts = trimmed.split(/\s+/);
+      if (parts.length < 8) continue;
+      const winID = parts[0]!;
+      const desktop = Number.parseInt(parts[1]!, 10);
+      if (desktop === -1) continue;
+      if (currentDesk !== null && desktop !== currentDesk) continue;
+      const x = Number.parseInt(parts[2]!, 10);
+      const y = Number.parseInt(parts[3]!, 10);
+      const width = Number.parseInt(parts[4]!, 10);
+      const height = Number.parseInt(parts[5]!, 10);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || width < 80 || height < 80) continue;
+      const wmClass = parts[6]!;
+      const title = parts.slice(8).join(" ");
+
+      if (targetDisplay) {
+        const cx = x + width / 2;
+        const cy = y + height / 2;
+        const f = targetDisplay.frame;
+        if (cx < f.x || cx > f.x + f.width || cy < f.y || cy > f.y + f.height) continue;
+      }
+
+      results.push({
+        id: winID,
+        appID: wmClass.split(".").pop() ?? wmClass,
+        title,
+        frame: { x, y, width, height },
+        isMovable: true,
+        isResizable: true,
+      });
+    }
+    return results;
+  }
+
   getWindowFrame(windowID: string): Rect | null {
     const geomRaw = runCmd("xdotool", ["getwindowgeometry", "--shell", windowID]);
     const rawRect = geomRaw ? parseXdotoolGeometry(geomRaw) : null;
@@ -128,6 +174,20 @@ export class X11CompositorAdapter implements CompositorAdapter {
     const idx = Number.parseInt(match[1]!, 10);
     if (!Number.isInteger(idx) || idx < 0) return false;
     return runCmd("wmctrl", ["-s", String(idx)]) !== null;
+  }
+
+  moveWindowToWorkspace(windowID: string, spaceID: string, follow: boolean): boolean {
+    const match = /^x11-desktop-(\d+)$/.exec(spaceID);
+    if (!match) return false;
+    const idx = Number.parseInt(match[1]!, 10);
+    if (!Number.isInteger(idx) || idx < 0) return false;
+    const moved = runCmd("wmctrl", ["-i", "-r", windowID, "-t", String(idx)]) !== null;
+    if (!moved) return false;
+    if (follow) {
+      runCmd("wmctrl", ["-s", String(idx)]);
+      runCmd("wmctrl", ["-i", "-a", windowID]);
+    }
+    return true;
   }
 
   applyWorkspaceAppVisibility(

@@ -99,10 +99,13 @@ describe("KWinEngine (v0.1.6 parity)", () => {
     expect(lastEditor!.snapRulerTicks).toHaveLength(0);
   });
 
-  it("exposes all 19 KWin shortcut specs, falls back on corrupt JSON, and drives drag overlay + mosaic editor VMs", () => {
+  it("exposes all 38 KWin shortcut specs, falls back on corrupt JSON, and drives drag overlay + mosaic editor VMs", () => {
     const specs = getKWinShortcutSpecs();
-    expect(specs).toHaveLength(19);
-    expect(specs.every((s) => s.id.startsWith("tessergrid_") && s.defaultKey.length > 0)).toBe(true);
+    expect(specs).toHaveLength(38);
+    expect(specs.every((s) => s.id.startsWith("tessergrid_") && s.title.startsWith("TesserGrid: "))).toBe(true);
+    expect(specs.find((s) => s.action === "quickSnapOverlay")?.defaultKey).toBe("Alt+Meta+Space");
+    expect(specs.find((s) => s.action === "centerWindow")?.defaultKey).toBe("Alt+Meta+C");
+    expect(specs.find((s) => s.action === "cyclePreviousLayout")?.defaultKey).toBe("Alt+Meta+[");
 
     let lastOverlay: KWinOverlayViewModel | null = null;
     let lastEditor: KWinEditorViewModel | null = null;
@@ -174,8 +177,10 @@ describe("KWinEngine (v0.1.6 parity)", () => {
   it("supports v0.2.0 Hybrid App Workspaces, custom Desktop names, and workspace shortcut specs", () => {
     const wsSpecs = getKWinWorkspaceShortcutSpecs(8);
     expect(wsSpecs.filter((s) => s.kind === "workspace")).toHaveLength(8);
+    expect(wsSpecs.filter((s) => s.kind === "workspaceMove")).toHaveLength(8);
     expect(wsSpecs.filter((s) => s.kind === "clearWorkspace")).toHaveLength(1);
     expect(wsSpecs.filter((s) => s.kind === "desktop")).toHaveLength(8);
+    expect(wsSpecs.filter((s) => s.kind === "desktopMove")).toHaveLength(8);
 
     let lastEditor: KWinEditorViewModel | null = null;
     const switchedDesktops: string[] = [];

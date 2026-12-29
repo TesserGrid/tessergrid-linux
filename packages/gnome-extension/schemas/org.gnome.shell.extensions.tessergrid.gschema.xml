@@ -18,6 +18,10 @@
       <default>""</default>
       <summary>One-shot request from Preferences to activate an App Workspace or switch Desktop</summary>
     </key>
+    <key name="last-auto-update-check" type="s">
+      <default>""</default>
+      <summary>Timestamp (ms) of the last successful automatic update check</summary>
+    </key>
 
     <key name="move-left" type="as">
       <default>['&lt;Control&gt;&lt;Super&gt;Left']</default>
@@ -42,6 +46,30 @@
     <key name="move-to-previous-display" type="as">
       <default>['&lt;Super&gt;&lt;Alt&gt;Page_Up']</default>
       <summary>Move Window to Previous Display</summary>
+    </key>
+    <key name="move-to-next-desktop" type="as">
+      <default>[]</default>
+      <summary>Move Window to Next Desktop</summary>
+    </key>
+    <key name="move-to-previous-desktop" type="as">
+      <default>[]</default>
+      <summary>Move Window to Previous Desktop</summary>
+    </key>
+    <key name="swap-left" type="as">
+      <default>[]</default>
+      <summary>Swap Window Left</summary>
+    </key>
+    <key name="swap-right" type="as">
+      <default>[]</default>
+      <summary>Swap Window Right</summary>
+    </key>
+    <key name="swap-up" type="as">
+      <default>[]</default>
+      <summary>Swap Window Up</summary>
+    </key>
+    <key name="swap-down" type="as">
+      <default>[]</default>
+      <summary>Swap Window Down</summary>
     </key>
 
     <key name="expand-left" type="as">
@@ -78,6 +106,51 @@
       <summary>Shrink Span from Top</summary>
     </key>
 
+    <key name="snap-left-half" type="as">
+      <default>[]</default>
+      <summary>Snap to Left Half</summary>
+    </key>
+    <key name="snap-right-half" type="as">
+      <default>[]</default>
+      <summary>Snap to Right Half</summary>
+    </key>
+    <key name="snap-top-half" type="as">
+      <default>[]</default>
+      <summary>Snap to Top Half</summary>
+    </key>
+    <key name="snap-bottom-half" type="as">
+      <default>[]</default>
+      <summary>Snap to Bottom Half</summary>
+    </key>
+    <key name="snap-top-left-quarter" type="as">
+      <default>[]</default>
+      <summary>Snap to Top-Left Quarter</summary>
+    </key>
+    <key name="snap-top-right-quarter" type="as">
+      <default>[]</default>
+      <summary>Snap to Top-Right Quarter</summary>
+    </key>
+    <key name="snap-bottom-left-quarter" type="as">
+      <default>[]</default>
+      <summary>Snap to Bottom-Left Quarter</summary>
+    </key>
+    <key name="snap-bottom-right-quarter" type="as">
+      <default>[]</default>
+      <summary>Snap to Bottom-Right Quarter</summary>
+    </key>
+    <key name="center-window" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;c']</default>
+      <summary>Center Window</summary>
+    </key>
+    <key name="quick-snap-overlay" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;space']</default>
+      <summary>Quick Snap Overlay</summary>
+    </key>
+    <key name="tile-all-windows" type="as">
+      <default>[]</default>
+      <summary>Tile All Open Windows</summary>
+    </key>
+
     <key name="snap-full-grid" type="as">
       <default>['&lt;Super&gt;&lt;Alt&gt;Return']</default>
       <summary>Snap to Full Grid</summary>
@@ -94,9 +167,17 @@
       <default>['&lt;Super&gt;&lt;Alt&gt;bracketright']</default>
       <summary>Cycle Next Grid Layout</summary>
     </key>
+    <key name="cycle-previous-layout" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;bracketleft']</default>
+      <summary>Cycle Previous Grid Layout</summary>
+    </key>
     <key name="toggle-lock-grid-layout" type="as">
       <default>['&lt;Super&gt;&lt;Alt&gt;l']</default>
       <summary>Toggle Lock Grid Layout</summary>
+    </key>
+    <key name="toggle-pause" type="as">
+      <default>[]</default>
+      <summary>Pause / Resume TesserGrid</summary>
     </key>
 
     <key name="workspace-shortcut-0" type="as"><default>[]</default><summary>App Workspace Shortcut Slot 1</summary></key>
@@ -124,5 +205,31 @@
     <key name="desktop-shortcut-9" type="as"><default>[]</default><summary>Desktop Shortcut Slot 10</summary></key>
     <key name="desktop-shortcut-10" type="as"><default>[]</default><summary>Desktop Shortcut Slot 11</summary></key>
     <key name="desktop-shortcut-11" type="as"><default>[]</default><summary>Desktop Shortcut Slot 12</summary></key>
+
+    <key name="workspace-move-shortcut-0" type="as"><default>[]</default><summary>App Workspace Send App Slot 1</summary></key>
+    <key name="workspace-move-shortcut-1" type="as"><default>[]</default><summary>App Workspace Send App Slot 2</summary></key>
+    <key name="workspace-move-shortcut-2" type="as"><default>[]</default><summary>App Workspace Send App Slot 3</summary></key>
+    <key name="workspace-move-shortcut-3" type="as"><default>[]</default><summary>App Workspace Send App Slot 4</summary></key>
+    <key name="workspace-move-shortcut-4" type="as"><default>[]</default><summary>App Workspace Send App Slot 5</summary></key>
+    <key name="workspace-move-shortcut-5" type="as"><default>[]</default><summary>App Workspace Send App Slot 6</summary></key>
+    <key name="workspace-move-shortcut-6" type="as"><default>[]</default><summary>App Workspace Send App Slot 7</summary></key>
+    <key name="workspace-move-shortcut-7" type="as"><default>[]</default><summary>App Workspace Send App Slot 8</summary></key>
+    <key name="workspace-move-shortcut-8" type="as"><default>[]</default><summary>App Workspace Send App Slot 9</summary></key>
+    <key name="workspace-move-shortcut-9" type="as"><default>[]</default><summary>App Workspace Send App Slot 10</summary></key>
+    <key name="workspace-move-shortcut-10" type="as"><default>[]</default><summary>App Workspace Send App Slot 11</summary></key>
+    <key name="workspace-move-shortcut-11" type="as"><default>[]</default><summary>App Workspace Send App Slot 12</summary></key>
+
+    <key name="desktop-move-shortcut-0" type="as"><default>[]</default><summary>Desktop Move Window Slot 1</summary></key>
+    <key name="desktop-move-shortcut-1" type="as"><default>[]</default><summary>Desktop Move Window Slot 2</summary></key>
+    <key name="desktop-move-shortcut-2" type="as"><default>[]</default><summary>Desktop Move Window Slot 3</summary></key>
+    <key name="desktop-move-shortcut-3" type="as"><default>[]</default><summary>Desktop Move Window Slot 4</summary></key>
+    <key name="desktop-move-shortcut-4" type="as"><default>[]</default><summary>Desktop Move Window Slot 5</summary></key>
+    <key name="desktop-move-shortcut-5" type="as"><default>[]</default><summary>Desktop Move Window Slot 6</summary></key>
+    <key name="desktop-move-shortcut-6" type="as"><default>[]</default><summary>Desktop Move Window Slot 7</summary></key>
+    <key name="desktop-move-shortcut-7" type="as"><default>[]</default><summary>Desktop Move Window Slot 8</summary></key>
+    <key name="desktop-move-shortcut-8" type="as"><default>[]</default><summary>Desktop Move Window Slot 9</summary></key>
+    <key name="desktop-move-shortcut-9" type="as"><default>[]</default><summary>Desktop Move Window Slot 10</summary></key>
+    <key name="desktop-move-shortcut-10" type="as"><default>[]</default><summary>Desktop Move Window Slot 11</summary></key>
+    <key name="desktop-move-shortcut-11" type="as"><default>[]</default><summary>Desktop Move Window Slot 12</summary></key>
   </schema>
 </schemalist>

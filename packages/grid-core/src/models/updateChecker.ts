@@ -10,7 +10,10 @@ export const LINUX_RELEASES_PAGE_URL =
   "https://github.com/TesserGrid/tessergrid-linux/releases";
 export const LINUX_ALLOWED_DOWNLOAD_PREFIX =
   "https://github.com/TesserGrid/tessergrid-linux/releases/download/";
+export const LINUX_ALLOWED_RELEASE_PAGE_PREFIX =
+  "https://github.com/TesserGrid/tessergrid-linux/";
 export const MAX_UPDATE_DOWNLOAD_BYTES = 100 * 1024 * 1024; // 100 MB safety cap
+export const AUTO_UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 export type LinuxUpdateTarget = "gnome" | "kde" | "x11";
 
@@ -43,9 +46,57 @@ export type UpdateProgressState =
   | { readonly kind: "relaunching"; readonly release: LinuxReleaseInfo }
   | { readonly kind: "failed"; readonly message: string };
 
+function hasDotSegmentTraversal(rawUrl: string): boolean {
+  const pathPart = rawUrl.split(/[?#]/, 1)[0] ?? "";
+  return pathPart.split("/").some((segment) => {
+    const decoded = (() => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    })();
+    return decoded === ".." || decoded === ".";
+  });
+}
+
 export function isAllowedLinuxDownloadURL(url: string | null | undefined): boolean {
   if (!url) return false;
-  return url.startsWith(LINUX_ALLOWED_DOWNLOAD_PREFIX);
+  if (hasDotSegmentTraversal(url)) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" || parsed.hostname.toLowerCase() !== "github.com") {
+      return false;
+    }
+    return parsed.href.startsWith(LINUX_ALLOWED_DOWNLOAD_PREFIX);
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedLinuxReleasePageURL(url: string | null | undefined): boolean {
+  if (!url) return false;
+  if (hasDotSegmentTraversal(url)) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" || parsed.hostname.toLowerCase() !== "github.com") {
+      return false;
+    }
+    return parsed.href.startsWith(LINUX_ALLOWED_RELEASE_PAGE_PREFIX);
+  } catch {
+    return false;
+  }
+}
+
+export function isAutomaticUpdateCheckDue(
+  lastCheckTimestampMs: number | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!Number.isFinite(nowMs)) return false;
+  if (lastCheckTimestampMs === null || lastCheckTimestampMs === undefined || !Number.isFinite(lastCheckTimestampMs) || lastCheckTimestampMs <= 0) {
+    return true;
+  }
+  return nowMs - lastCheckTimestampMs >= AUTO_UPDATE_CHECK_INTERVAL_MS;
 }
 
 export function extractUpdateSHA256(digest: string | null | undefined): string | null {
@@ -107,11 +158,14 @@ export function evaluateLinuxReleaseJson(
   }
 
   const tagName = typeof obj.tag_name === "string" ? obj.tag_name : "";
-  const releaseURL = typeof obj.html_url === "string" ? obj.html_url : "";
+  const rawReleaseURL = typeof obj.html_url === "string" ? obj.html_url : "";
   const remoteVersion = parseSemanticVersion(tagName);
-  if (!tagName || !releaseURL || !remoteVersion) {
+  if (!tagName || !rawReleaseURL || !remoteVersion) {
     return { kind: "failed", message: "Could not parse release metadata from GitHub." };
   }
+  const releaseURL = isAllowedLinuxReleasePageURL(rawReleaseURL)
+    ? rawReleaseURL
+    : LINUX_RELEASES_PAGE_URL;
 
   const currentVersion = parseSemanticVersion(currentVersionString) ?? {
     major: 0,

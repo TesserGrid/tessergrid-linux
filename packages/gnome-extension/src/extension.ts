@@ -40,6 +40,7 @@ import {
   resolveLayoutForWorkspace,
   serializeWorkspaceStateJson,
   singleCellSpan,
+  t,
   toGtkAccelerator,
 } from "@tessergrid/grid-core";
 import { GnomeGridEditorController } from "./gridEditor.js";
@@ -104,6 +105,7 @@ export default class TesserGridExtension extends Extension {
   private isMenuOpen = false;
   private lastFocusedWindow: Meta.MetaWindow | null = null;
   private focusWindowSignalID: number | null = null;
+  private windowCreatedSignalID: number | null = null;
   private grabBeginSignalID: number | null = null;
   private grabEndSignalID: number | null = null;
   private settingsChangedSignalID: number | null = null;
@@ -136,9 +138,32 @@ export default class TesserGridExtension extends Extension {
     this.publishRuntimeContext();
 
     this.monitorsChangedSignalID = Main.layoutManager.connect("monitors-changed", () => {
+      this.controller?.realignAllDisplays();
       this.updatePanelWorkspaceLabel();
       this.publishRuntimeContext();
     });
+    this.windowCreatedSignalID = global.display.connect(
+      "window-created",
+      (_display: unknown, metaWindow: unknown) => {
+        const win = metaWindow as Meta.MetaWindow | null;
+        if (!win || !this.controller) return;
+        const timerID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+          this.settleTimerIDs.delete(timerID);
+          if (!this.controller) return GLib.SOURCE_REMOVE;
+          try {
+            if (win.minimized || win.is_fullscreen?.()) return GLib.SOURCE_REMOVE;
+            const managed = this.toManagedWindow(win);
+            if (managed) {
+              this.controller.applyMatchingRuleToWindow(managed);
+            }
+          } catch {
+            // Window closed before settle
+          }
+          return GLib.SOURCE_REMOVE;
+        });
+        this.settleTimerIDs.add(timerID);
+      },
+    );
     this.workspaceAddedSignalID = global.workspace_manager.connect("workspace-added", () => {
       this.publishRuntimeContext();
     });
@@ -270,6 +295,10 @@ export default class TesserGridExtension extends Extension {
       global.display.disconnect(this.focusWindowSignalID);
       this.focusWindowSignalID = null;
     }
+    if (this.windowCreatedSignalID !== null) {
+      global.display.disconnect(this.windowCreatedSignalID);
+      this.windowCreatedSignalID = null;
+    }
     if (this.grabBeginSignalID !== null) {
       global.display.disconnect(this.grabBeginSignalID);
       this.grabBeginSignalID = null;
@@ -324,6 +353,7 @@ export default class TesserGridExtension extends Extension {
         const win = global.display.get_focus_window() ?? this.lastFocusedWindow;
         return win ? this.toManagedWindow(win) : null;
       },
+      getVisibleWindows: (displayID) => this.readVisibleWindowsOnDisplay(displayID),
       getWindowFrame: (windowID) => {
         const win = this.windowRefs.get(windowID);
         if (!win) return null;
@@ -360,6 +390,17 @@ export default class TesserGridExtension extends Extension {
       persistState: (state) => this.persistStateToSettings(state),
       showDragOverlay: (overlayState) => this.overlay?.showDragOverlay(overlayState),
       hideOverlay: () => this.overlay?.hide(),
+      showQuickSnapOverlay: (overlayState) =>
+        this.overlay?.showQuickSnapOverlay(
+          overlayState,
+          (target) => {
+            this.controller?.commitQuickSnapTarget(target, true);
+          },
+          () => {
+            this.controller?.dismissQuickSnapOverlay();
+          },
+        ),
+      hideQuickSnapOverlay: () => this.overlay?.hideQuickSnapOverlay(),
       flashSnapFeedback: (display, layout, target) =>
         this.overlay?.flashSnapFeedback(display, layout, target),
       flashToast: (display, title, subtitle) =>
@@ -373,9 +414,84 @@ export default class TesserGridExtension extends Extension {
         this.openEditorForTarget(display, spaceID);
       },
       switchToWorkspace: (spaceID) => this.switchToGnomeWorkspace(spaceID),
+      moveWindowToWorkspace: (windowID, spaceID, follow) =>
+        this.moveGnomeWindowToWorkspace(windowID, spaceID, follow),
       applyWorkspaceAppVisibility: (assignedAppIDs, hideOtherApps, excludedAppIDs) =>
         this.applyGnomeWorkspaceAppVisibility(assignedAppIDs, hideOtherApps, excludedAppIDs),
     };
+  }
+
+  private readVisibleWindowsOnDisplay(displayID: string): ManagedWindowInfo[] {
+    const displays = this.readDisplays();
+    const targetDisplay = displays.find((d) => d.id === displayID);
+    const activeWSIndex = global.workspace_manager.get_active_workspace_index();
+    const monitorMatch = /^monitor-(\d+)$/.exec(displayID);
+    const targetMonitorIdx = monitorMatch ? Number.parseInt(monitorMatch[1]!, 10) : -1;
+
+    const results: ManagedWindowInfo[] = [];
+    // Reverse window actors so frontmost windows come first
+    const actors = [...global.get_window_actors()].reverse();
+    for (const actor of actors) {
+      const win = actor.meta_window;
+      if (!win) continue;
+      try {
+        if (win.get_window_type() !== Meta.WindowType.NORMAL) continue;
+        if (win.minimized || win.is_fullscreen?.()) continue;
+        const winWS = win.get_workspace?.();
+        if (winWS && winWS.index() !== activeWSIndex) continue;
+
+        if (targetMonitorIdx >= 0 && typeof win.get_monitor === "function") {
+          if (win.get_monitor() !== targetMonitorIdx) continue;
+        } else if (targetDisplay) {
+          const r = win.get_frame_rect();
+          const cx = r.x + r.width / 2;
+          const cy = r.y + r.height / 2;
+          const f = targetDisplay.frame;
+          if (cx < f.x || cx > f.x + f.width || cy < f.y || cy > f.y + f.height) continue;
+        }
+
+        const managed = this.toManagedWindow(win);
+        if (managed && managed.isResizable !== false) {
+          results.push(managed);
+        }
+      } catch {
+        // Ignore closing windows
+      }
+    }
+    return results;
+  }
+
+  private moveGnomeWindowToWorkspace(
+    windowID: string,
+    spaceID: string,
+    follow: boolean,
+  ): boolean {
+    const win = this.windowRefs.get(windowID);
+    const match = /^workspace-(\d+)$/.exec(spaceID);
+    if (!win || !match) return false;
+    const index = Number.parseInt(match[1]!, 10);
+    const count = global.workspace_manager.get_n_workspaces();
+    if (!Number.isInteger(index) || index < 0 || index >= count) return false;
+
+    try {
+      if (typeof win.change_workspace_by_index === "function") {
+        win.change_workspace_by_index(index, false);
+      } else {
+        return false;
+      }
+      if (follow) {
+        const ws = global.workspace_manager.get_workspace_by_index(index);
+        if (ws) {
+          const now = global.get_current_time();
+          ws.activate(now);
+          win.activate(now);
+        }
+      }
+      this.updatePanelWorkspaceLabel();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private switchToGnomeWorkspace(spaceID: string): boolean {
@@ -694,11 +810,11 @@ export default class TesserGridExtension extends Extension {
       const win = this.activeGrabWindow;
       this.stopDragPoll();
 
-      const [, , modMask] = global.get_pointer();
+      const [px, py, modMask] = global.get_pointer();
       const mods = modifiersFromMask(modMask);
 
       if (mode === "move") {
-        this.controller.endMoveDrag(mods);
+        this.controller.endMoveDrag(mods, { x: px, y: py });
       } else if (mode === "resize" && win) {
         const r = win.get_frame_rect();
         const frame: Rect = { x: r.x, y: r.y, width: r.width, height: r.height };
@@ -778,7 +894,14 @@ export default class TesserGridExtension extends Extension {
     const workspaceEntries = state.logicalWorkspaces
       .filter((ws) => ws.shortcut !== null)
       .slice(0, DYNAMIC_SHORTCUT_SLOTS);
+    const workspaceMoveEntries = state.logicalWorkspaces
+      .filter((ws) => ws.moveWindowShortcut !== null)
+      .slice(0, DYNAMIC_SHORTCUT_SLOTS);
     const spaceEntries = Object.entries(state.spaceShortcuts).slice(0, DYNAMIC_SHORTCUT_SLOTS);
+    const spaceMoveEntries = Object.entries(state.spaceMoveShortcuts).slice(
+      0,
+      DYNAMIC_SHORTCUT_SLOTS,
+    );
 
     const desired = new Map<
       string,
@@ -793,7 +916,22 @@ export default class TesserGridExtension extends Extension {
           spec: `ws:${targetID}|${accel}`,
           accel,
           handler: () => {
+            if (this.controller?.isPaused) return;
             this.controller?.activateLogicalWorkspace(targetID, true);
+            this.updatePanelWorkspaceLabel();
+          },
+        });
+      }
+
+      const wsMove = workspaceMoveEntries[i];
+      if (wsMove?.moveWindowShortcut) {
+        const accel = toGtkAccelerator(wsMove.moveWindowShortcut);
+        const targetID = wsMove.id;
+        desired.set(`workspace-move-shortcut-${i}`, {
+          spec: `wsmove:${targetID}|${accel}`,
+          accel,
+          handler: () => {
+            this.controller?.sendFrontWindowAppToLogicalWorkspace(targetID, true);
             this.updatePanelWorkspaceLabel();
           },
         });
@@ -807,7 +945,22 @@ export default class TesserGridExtension extends Extension {
           spec: `sp:${spaceID}|${accel}`,
           accel,
           handler: () => {
+            if (this.controller?.isPaused) return;
             this.controller?.switchToDesktopWorkspace(spaceID, true);
+            this.updatePanelWorkspaceLabel();
+          },
+        });
+      }
+
+      const spMove = spaceMoveEntries[i];
+      if (spMove) {
+        const [spaceID, binding] = spMove;
+        const accel = toGtkAccelerator(binding);
+        desired.set(`desktop-move-shortcut-${i}`, {
+          spec: `spmove:${spaceID}|${accel}`,
+          accel,
+          handler: () => {
+            this.controller?.moveFrontWindowToDesktop(spaceID, true);
             this.updatePanelWorkspaceLabel();
           },
         });
@@ -817,7 +970,12 @@ export default class TesserGridExtension extends Extension {
     this.isPersistingSelf = true;
     try {
       for (let i = 0; i < DYNAMIC_SHORTCUT_SLOTS; i += 1) {
-        for (const slotKey of [`workspace-shortcut-${i}`, `desktop-shortcut-${i}`]) {
+        for (const slotKey of [
+          `workspace-shortcut-${i}`,
+          `workspace-move-shortcut-${i}`,
+          `desktop-shortcut-${i}`,
+          `desktop-move-shortcut-${i}`,
+        ]) {
           const next = desired.get(slotKey);
           const prevSpec = this.activeDynamicBindingSpecs.get(slotKey);
           if (next?.spec === prevSpec) continue;
@@ -885,6 +1043,14 @@ export default class TesserGridExtension extends Extension {
 
   private updatePanelWorkspaceLabel(): void {
     if (!this.panelWorkspaceLabel || !this.controller) return;
+    if (this.controller.isPaused) {
+      this.panelWorkspaceLabel.text = t("TesserGrid Paused");
+      this.panelWorkspaceLabel.visible = true;
+      if (this.indicator) {
+        this.indicator.accessible_name = `TesserGrid — ${t("TesserGrid Paused")}`;
+      }
+      return;
+    }
     if (!this.controller.state.settings.showWorkspaceNameInMenuBar) {
       this.panelWorkspaceLabel.text = "";
       this.panelWorkspaceLabel.visible = false;
@@ -983,6 +1149,77 @@ export default class TesserGridExtension extends Extension {
       this.controller?.handleShortcutAction("toggleGridEditor");
     });
     menu.addMenuItem(editItem);
+
+    const quickSnapItem = new PopupMenu.PopupMenuItem(t("Quick Snap Overlay"));
+    quickSnapItem.setSensitive(!settings.isPaused);
+    quickSnapItem.connect("activate", () => {
+      this.controller?.toggleQuickSnapOverlay();
+    });
+    menu.addMenuItem(quickSnapItem);
+
+    const tileAllItem = new PopupMenu.PopupMenuItem(t("Tile All Open Windows"));
+    tileAllItem.setSensitive(!settings.isPaused);
+    tileAllItem.connect("activate", () => {
+      this.controller?.tileAllOpenWindows(true);
+    });
+    menu.addMenuItem(tileAllItem);
+
+    // Swap Window submenu
+    const swapMenu = new PopupMenu.PopupSubMenuMenuItem(t("Swap Window"));
+    const swapDirs: ReadonlyArray<[string, "left" | "right" | "up" | "down"]> = [
+      [t("Swap Window Left"), "left"],
+      [t("Swap Window Right"), "right"],
+      [t("Swap Window Up"), "up"],
+      [t("Swap Window Down"), "down"],
+    ];
+    for (const [label, dir] of swapDirs) {
+      const si = new PopupMenu.PopupMenuItem(label);
+      si.setSensitive(!settings.isPaused);
+      si.connect("activate", () => this.controller?.swapFrontWindow(dir, true));
+      swapMenu.menu.addMenuItem(si);
+    }
+    menu.addMenuItem(swapMenu);
+
+    // Move to Desktop / Workspace submenu
+    const allWorkspaces = this.readAllWorkspaces();
+    const moveDestMenu = new PopupMenu.PopupSubMenuMenuItem(t("Move to Desktop / Workspace"));
+    const prevDeskItem = new PopupMenu.PopupMenuItem(t("Move Window to Previous Desktop"));
+    prevDeskItem.setSensitive(!settings.isPaused && allWorkspaces.length >= 2);
+    prevDeskItem.connect("activate", () =>
+      this.controller?.moveFrontWindowToAdjacentDesktop(-1, true),
+    );
+    moveDestMenu.menu.addMenuItem(prevDeskItem);
+
+    const nextDeskItem = new PopupMenu.PopupMenuItem(t("Move Window to Next Desktop"));
+    nextDeskItem.setSensitive(!settings.isPaused && allWorkspaces.length >= 2);
+    nextDeskItem.connect("activate", () =>
+      this.controller?.moveFrontWindowToAdjacentDesktop(1, true),
+    );
+    moveDestMenu.menu.addMenuItem(nextDeskItem);
+
+    if (allWorkspaces.length > 0) {
+      moveDestMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem("Desktops"));
+      for (const ws of allWorkspaces) {
+        const wsItem = new PopupMenu.PopupMenuItem(this.controller.displayNameForWorkspace(ws));
+        wsItem.setSensitive(!settings.isPaused && !ws.isCurrent);
+        wsItem.connect("activate", () =>
+          this.controller?.moveFrontWindowToDesktop(ws.id, true),
+        );
+        moveDestMenu.menu.addMenuItem(wsItem);
+      }
+    }
+    if (logicalWorkspaces.length > 0) {
+      moveDestMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem("App Workspaces"));
+      for (const ws of logicalWorkspaces) {
+        const lItem = new PopupMenu.PopupMenuItem(logicalWorkspaceDisplayName(ws));
+        lItem.setSensitive(!settings.isPaused);
+        lItem.connect("activate", () =>
+          this.controller?.sendFrontWindowAppToLogicalWorkspace(ws.id, true),
+        );
+        moveDestMenu.menu.addMenuItem(lItem);
+      }
+    }
+    menu.addMenuItem(moveDestMenu);
 
     if (logicalWorkspaces.length === 0) {
       const configureWSItem = new PopupMenu.PopupMenuItem("Configure Workspaces…");
@@ -1121,8 +1358,42 @@ export default class TesserGridExtension extends Extension {
     // Snap Front Window submenu
     const snapMenu = new PopupMenu.PopupSubMenuMenuItem("Snap Front Window");
     const fullItem = new PopupMenu.PopupMenuItem("Full Grid");
+    fullItem.setSensitive(!settings.isPaused);
     fullItem.connect("activate", () => this.controller?.snapFrontWindowFullGrid(true));
     snapMenu.menu.addMenuItem(fullItem);
+
+    const centerItem = new PopupMenu.PopupMenuItem(t("Center Window"));
+    centerItem.setSensitive(!settings.isPaused);
+    centerItem.connect("activate", () => this.controller?.centerFrontWindow(true));
+    snapMenu.menu.addMenuItem(centerItem);
+
+    const halvesQuartersMenu = new PopupMenu.PopupSubMenuMenuItem(t("Halves & Quarters"));
+    const halfEntries: ReadonlyArray<[string, "left" | "right" | "up" | "down"]> = [
+      [t("Left Half"), "left"],
+      [t("Right Half"), "right"],
+      [t("Top Half"), "up"],
+      [t("Bottom Half"), "down"],
+    ];
+    for (const [label, dir] of halfEntries) {
+      const hi = new PopupMenu.PopupMenuItem(label);
+      hi.setSensitive(!settings.isPaused);
+      hi.connect("activate", () => this.controller?.snapFrontWindowHalf(dir, true));
+      halvesQuartersMenu.menu.addMenuItem(hi);
+    }
+    halvesQuartersMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+    const quarterEntries: ReadonlyArray<[string, "left" | "right", "up" | "down"]> = [
+      [t("Top-Left Quarter"), "left", "up"],
+      [t("Top-Right Quarter"), "right", "up"],
+      [t("Bottom-Left Quarter"), "left", "down"],
+      [t("Bottom-Right Quarter"), "right", "down"],
+    ];
+    for (const [label, h, v] of quarterEntries) {
+      const qi = new PopupMenu.PopupMenuItem(label);
+      qi.setSensitive(!settings.isPaused);
+      qi.connect("activate", () => this.controller?.snapFrontWindowQuarter(h, v, true));
+      halvesQuartersMenu.menu.addMenuItem(qi);
+    }
+    snapMenu.menu.addMenuItem(halvesQuartersMenu);
 
     if (isMosaicLayout(active) && active.mosaicRoot) {
       snapMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
@@ -1248,6 +1519,17 @@ export default class TesserGridExtension extends Extension {
     menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
     // Toggles
+    const pauseToggle = new PopupMenu.PopupSwitchMenuItem(
+      settings.isPaused ? t("Resume TesserGrid") : t("Pause TesserGrid"),
+      settings.isPaused,
+    );
+    pauseToggle.connect("toggled", () => {
+      this.controller?.togglePause(true);
+      this.updatePanelWorkspaceLabel();
+      this.rebuildMenu(true);
+    });
+    menu.addMenuItem(pauseToggle);
+
     const dragToggle = new PopupMenu.PopupSwitchMenuItem(
       "Drag-to-Snap Overlay",
       settings.enableDragToSnap,

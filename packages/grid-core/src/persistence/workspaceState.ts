@@ -18,13 +18,21 @@ import {
   ALL_SHORTCUT_ACTIONS,
   type ShortcutAction,
   type ShortcutBinding,
+  canonicalShortcutKey,
   decodeShortcutBinding,
+  defaultLinuxShortcuts,
   hasAnyModifier,
   shortcutBindingsEqual,
 } from "../models/shortcutBinding.js";
 import type { SplitNode } from "../models/splitNode.js";
+import {
+  type WindowRule,
+  createWindowRule,
+  decodeWindowRule,
+  windowRuleMatches,
+} from "../models/windowRule.js";
 
-export const CURRENT_WORKSPACE_SCHEMA_VERSION = 3;
+export const CURRENT_WORKSPACE_SCHEMA_VERSION = 4;
 export const CURRENT_EXPORT_FORMAT_VERSION = 1;
 /** Safety cap (2 MB) matching `tessergrid-macos` PresetStore.maxFileSizeBytes. */
 export const MAX_STATE_FILE_BYTES = 2 * 1024 * 1024;
@@ -49,10 +57,14 @@ export interface WorkspaceState {
   readonly spaceNames: Readonly<Record<string, string>>;
   /** Custom global keyboard shortcuts for switching to specific desktops/workspaces keyed by `spaceID`. */
   readonly spaceShortcuts: Readonly<Record<string, ShortcutBinding>>;
+  /** Custom global keyboard shortcuts for moving the focused window to specific desktops/workspaces keyed by `spaceID`. */
+  readonly spaceMoveShortcuts: Readonly<Record<string, ShortcutBinding>>;
   /** User-defined named App Workspaces with optional grid layouts, assigned apps, and global hotkeys. */
   readonly logicalWorkspaces: readonly LogicalWorkspace[];
   /** Currently active App Workspace ID, or `null` when operating purely per native workspace/desktop. */
   readonly activeLogicalWorkspaceID: string | null;
+  /** Per-application auto-snap rules applied when apps launch or open new windows. */
+  readonly windowRules: readonly WindowRule[];
   readonly defaultLayoutID: string;
   readonly settings: AppSettings;
 }
@@ -82,8 +94,10 @@ export function createWorkspaceState(input: {
   workspaceAssignments?: Readonly<Record<string, string>>;
   spaceNames?: Readonly<Record<string, string>>;
   spaceShortcuts?: Readonly<Record<string, ShortcutBinding>>;
+  spaceMoveShortcuts?: Readonly<Record<string, ShortcutBinding>>;
   logicalWorkspaces?: readonly LogicalWorkspace[];
   activeLogicalWorkspaceID?: string | null;
+  windowRules?: readonly WindowRule[];
   defaultLayoutID?: string;
   settings?: AppSettings;
 }): WorkspaceState {
@@ -138,6 +152,20 @@ export function createWorkspaceState(input: {
     }
   }
 
+  const spaceMoveShortcuts: Record<string, ShortcutBinding> = {};
+  if (input.spaceMoveShortcuts) {
+    for (const [spaceID, binding] of Object.entries(input.spaceMoveShortcuts)) {
+      if (
+        spaceID.length > 0 &&
+        binding &&
+        binding.key.trim().length > 0 &&
+        hasAnyModifier(binding.modifiers)
+      ) {
+        spaceMoveShortcuts[spaceID] = binding;
+      }
+    }
+  }
+
   const logicalWorkspaces: LogicalWorkspace[] = (input.logicalWorkspaces ?? []).map((ws) => {
     const normalized = createLogicalWorkspace(ws);
     if (normalized.layoutID && !validIDs.has(normalized.layoutID)) {
@@ -152,6 +180,17 @@ export function createWorkspaceState(input: {
       ? input.activeLogicalWorkspaceID
       : null;
 
+  const windowRules: WindowRule[] = [];
+  for (const rule of input.windowRules ?? []) {
+    const normalized = createWindowRule(rule);
+    if (normalized.appIdentifier.length === 0) continue;
+    windowRules.push(
+      normalized.layoutID && !validIDs.has(normalized.layoutID)
+        ? { ...normalized, layoutID: null }
+        : normalized,
+    );
+  }
+
   return {
     schemaVersion: Math.max(
       input.schemaVersion ?? CURRENT_WORKSPACE_SCHEMA_VERSION,
@@ -162,8 +201,10 @@ export function createWorkspaceState(input: {
     workspaceAssignments,
     spaceNames,
     spaceShortcuts,
+    spaceMoveShortcuts,
     logicalWorkspaces,
     activeLogicalWorkspaceID,
+    windowRules,
     defaultLayoutID,
     settings: input.settings ?? createDefaultAppSettings(),
   };
@@ -175,8 +216,10 @@ export function initialDefaultWorkspaceState(): WorkspaceState {
     layouts: presets,
     spaceNames: {},
     spaceShortcuts: {},
+    spaceMoveShortcuts: {},
     logicalWorkspaces: [],
     activeLogicalWorkspaceID: null,
+    windowRules: [],
     defaultLayoutID: presets[0]!.id,
     settings: createDefaultAppSettings(),
   });
@@ -234,6 +277,115 @@ export function setSpaceShortcut(
   return { ...state, spaceShortcuts: next };
 }
 
+/** Returns a custom keyboard shortcut for moving the focused window to `spaceID`, if any. */
+export function moveShortcutForSpace(
+  state: WorkspaceState,
+  spaceID: string,
+): ShortcutBinding | null {
+  return state.spaceMoveShortcuts[spaceID] ?? null;
+}
+
+/** Sets or clears a custom move-window keyboard shortcut for `spaceID`. */
+export function setSpaceMoveShortcut(
+  state: WorkspaceState,
+  spaceID: string,
+  binding: ShortcutBinding | null | undefined,
+): WorkspaceState {
+  if (!spaceID) return state;
+  const next = { ...state.spaceMoveShortcuts };
+  if (binding && binding.key.trim().length > 0 && hasAnyModifier(binding.modifiers)) {
+    next[spaceID] = binding;
+  } else {
+    if (!(spaceID in next)) return state;
+    delete next[spaceID];
+  }
+  return { ...state, spaceMoveShortcuts: next };
+}
+
+/** Inserts or updates a per-app auto-snap rule by ID. */
+export function upsertWindowRule(state: WorkspaceState, rule: WindowRule): WorkspaceState {
+  let sanitized = createWindowRule(rule);
+  if (sanitized.appIdentifier.length === 0) return state;
+  if (sanitized.layoutID && !state.layouts.some((l) => l.id === sanitized.layoutID)) {
+    sanitized = { ...sanitized, layoutID: null };
+  }
+  const idx = state.windowRules.findIndex((r) => r.id === sanitized.id);
+  const next = [...state.windowRules];
+  if (idx >= 0) {
+    next[idx] = sanitized;
+  } else {
+    next.push(sanitized);
+  }
+  return { ...state, windowRules: next };
+}
+
+/** Deletes a per-app auto-snap rule by ID. */
+export function deleteWindowRule(state: WorkspaceState, id: string): WorkspaceState | null {
+  if (!state.windowRules.some((r) => r.id === id)) return null;
+  return {
+    ...state,
+    windowRules: state.windowRules.filter((r) => r.id !== id),
+  };
+}
+
+/**
+ * Returns the first enabled auto-snap rule matching `appIdentifier` and optional `windowTitle`
+ * (preferring more specific title-filtered rules before catch-all app rules).
+ */
+export function matchingWindowRule(
+  state: WorkspaceState,
+  appIdentifier: string,
+  windowTitle?: string | null,
+): WindowRule | null {
+  const matches = state.windowRules.filter((r) =>
+    windowRuleMatches(r, appIdentifier, windowTitle),
+  );
+  return matches.find((r) => r.windowTitleContains !== null) ?? matches[0] ?? null;
+}
+
+/**
+ * Seeds default bindings for actions that are absent from `settings.shortcuts`, were not explicitly
+ * cleared by the user, and do not collide with any existing shortcut across actions, workspaces, or Desktops.
+ */
+export function seedMissingDefaultShortcuts(state: WorkspaceState): WorkspaceState {
+  const claimed = new Set<string>();
+  for (const binding of Object.values(state.settings.shortcuts)) {
+    if (binding) claimed.add(canonicalShortcutKey(binding));
+  }
+  for (const ws of state.logicalWorkspaces) {
+    if (ws.shortcut) claimed.add(canonicalShortcutKey(ws.shortcut));
+    if (ws.moveWindowShortcut) claimed.add(canonicalShortcutKey(ws.moveWindowShortcut));
+  }
+  for (const binding of Object.values(state.spaceShortcuts)) {
+    claimed.add(canonicalShortcutKey(binding));
+  }
+  for (const binding of Object.values(state.spaceMoveShortcuts)) {
+    claimed.add(canonicalShortcutKey(binding));
+  }
+
+  const cleared = new Set<ShortcutAction>(state.settings.clearedShortcutActions);
+  const defaults = defaultLinuxShortcuts();
+  const nextShortcuts: Partial<Record<ShortcutAction, ShortcutBinding>> = {
+    ...state.settings.shortcuts,
+  };
+  let changed = false;
+
+  for (const action of ALL_SHORTCUT_ACTIONS) {
+    if (nextShortcuts[action] !== undefined || cleared.has(action)) continue;
+    const defaultBinding = defaults[action];
+    if (!defaultBinding) continue;
+    const sig = canonicalShortcutKey(defaultBinding);
+    if (claimed.has(sig)) continue;
+    nextShortcuts[action] = defaultBinding;
+    claimed.add(sig);
+    changed = true;
+  }
+
+  return changed
+    ? { ...state, settings: { ...state.settings, shortcuts: nextShortcuts } }
+    : state;
+}
+
 /** Inserts or updates a logical workspace by ID, clearing invalid `layoutID`. */
 export function upsertLogicalWorkspace(
   state: WorkspaceState,
@@ -287,7 +439,8 @@ export function setActiveLogicalWorkspace(
 
 /**
  * Removes any duplicate occurrence of `binding` across standard action shortcuts,
- * App Workspaces, and Desktop shortcuts, preserving the excluded target.
+ * App Workspaces (switch & send-app), and Desktop shortcuts (switch & move-window),
+ * preserving the excluded target.
  */
 export function removeDuplicateShortcuts(
   state: WorkspaceState,
@@ -295,7 +448,9 @@ export function removeDuplicateShortcuts(
   exclusions: {
     action?: ShortcutAction | null;
     workspaceID?: string | null;
+    workspaceMoveID?: string | null;
     spaceID?: string | null;
+    spaceMoveID?: string | null;
   } = {},
 ): WorkspaceState {
   let shortcutsChanged = false;
@@ -313,10 +468,18 @@ export function removeDuplicateShortcuts(
 
   let workspacesChanged = false;
   const nextWorkspaces = state.logicalWorkspaces.map((ws) => {
-    if (ws.id === exclusions.workspaceID) return ws;
-    if (ws.shortcut && shortcutBindingsEqual(ws.shortcut, binding)) {
+    let nextSwitch = ws.shortcut;
+    let nextMove = ws.moveWindowShortcut;
+    if (ws.id !== exclusions.workspaceID && nextSwitch && shortcutBindingsEqual(nextSwitch, binding)) {
+      nextSwitch = null;
       workspacesChanged = true;
-      return { ...ws, shortcut: null };
+    }
+    if (ws.id !== exclusions.workspaceMoveID && nextMove && shortcutBindingsEqual(nextMove, binding)) {
+      nextMove = null;
+      workspacesChanged = true;
+    }
+    if (nextSwitch !== ws.shortcut || nextMove !== ws.moveWindowShortcut) {
+      return { ...ws, shortcut: nextSwitch, moveWindowShortcut: nextMove };
     }
     return ws;
   });
@@ -331,7 +494,21 @@ export function removeDuplicateShortcuts(
     }
   }
 
-  if (!shortcutsChanged && !workspacesChanged && !spacesChanged) return state;
+  let spaceMovesChanged = false;
+  const nextSpaceMoveShortcuts: Record<string, ShortcutBinding> = {
+    ...state.spaceMoveShortcuts,
+  };
+  for (const [spaceID, existing] of Object.entries(nextSpaceMoveShortcuts)) {
+    if (spaceID === exclusions.spaceMoveID) continue;
+    if (shortcutBindingsEqual(existing, binding)) {
+      delete nextSpaceMoveShortcuts[spaceID];
+      spaceMovesChanged = true;
+    }
+  }
+
+  if (!shortcutsChanged && !workspacesChanged && !spacesChanged && !spaceMovesChanged) {
+    return state;
+  }
   return {
     ...state,
     settings: shortcutsChanged
@@ -339,6 +516,7 @@ export function removeDuplicateShortcuts(
       : state.settings,
     logicalWorkspaces: workspacesChanged ? nextWorkspaces : state.logicalWorkspaces,
     spaceShortcuts: spacesChanged ? nextSpaceShortcuts : state.spaceShortcuts,
+    spaceMoveShortcuts: spaceMovesChanged ? nextSpaceMoveShortcuts : state.spaceMoveShortcuts,
   };
 }
 
@@ -429,6 +607,11 @@ export function unusedWorkspaceAssignmentCount(
       count += 1;
     }
   }
+  for (const spaceID of Object.keys(state.spaceMoveShortcuts)) {
+    if (!knownSpaceIDs.has(spaceID)) {
+      count += 1;
+    }
+  }
   return count;
 }
 
@@ -468,7 +651,17 @@ export function pruneWorkspaceAssignments(
     }
   }
 
-  const totalRemoved = removedAssignments + prunedNames + prunedShortcuts;
+  const nextSpaceMoveShortcuts: Record<string, ShortcutBinding> = {};
+  let prunedMoveShortcuts = 0;
+  for (const [spaceID, binding] of Object.entries(state.spaceMoveShortcuts)) {
+    if (keepingSpaceIDs.has(spaceID)) {
+      nextSpaceMoveShortcuts[spaceID] = binding;
+    } else {
+      prunedMoveShortcuts += 1;
+    }
+  }
+
+  const totalRemoved = removedAssignments + prunedNames + prunedShortcuts + prunedMoveShortcuts;
   return {
     state:
       totalRemoved > 0
@@ -477,10 +670,69 @@ export function pruneWorkspaceAssignments(
             workspaceAssignments: next,
             spaceNames: nextSpaceNames,
             spaceShortcuts: nextSpaceShortcuts,
+            spaceMoveShortcuts: nextSpaceMoveShortcuts,
           }
         : state,
     removed: totalRemoved,
   };
+}
+
+/**
+ * Merges imported layouts while deduplicating built-in Default presets across installations
+ * (since each installation generates distinct UUIDs for starter presets).
+ */
+export function mergeImportedLayouts(
+  state: WorkspaceState,
+  imported: readonly GridLayout[],
+): { state: WorkspaceState; processedCount: number } {
+  const nextLayouts = [...state.layouts];
+  let processedCount = 0;
+  for (const layout of imported) {
+    const exactIndex = nextLayouts.findIndex((l) => l.id === layout.id);
+    if (exactIndex >= 0) {
+      nextLayouts[exactIndex] = layout;
+      processedCount += 1;
+    } else if (layout.isDefault) {
+      const matchingDefaultIndex = nextLayouts.findIndex(
+        (l) => l.isDefault && l.name === layout.name,
+      );
+      if (matchingDefaultIndex >= 0) {
+        const existing = nextLayouts[matchingDefaultIndex]!;
+        nextLayouts[matchingDefaultIndex] = createGridLayout({
+          id: existing.id,
+          name: existing.name,
+          columnDividers: layout.columnDividers,
+          rowDividers: layout.rowDividers,
+          outerMargin: layout.outerMargin,
+          cellGap: layout.cellGap,
+          minTrackFraction: layout.minTrackFraction,
+          mosaicRoot: layout.mosaicRoot,
+          isDefault: true,
+        });
+      } else {
+        nextLayouts.push(layout);
+      }
+      processedCount += 1;
+    } else {
+      nextLayouts.push(layout);
+      processedCount += 1;
+    }
+  }
+  return {
+    state: processedCount > 0 ? { ...state, layouts: nextLayouts } : state,
+    processedCount,
+  };
+}
+
+/** Generates a unique layout name starting with `base` against all current layouts. */
+export function uniqueLayoutName(state: WorkspaceState, base: string): string {
+  const existing = new Set(state.layouts.map((l) => l.name));
+  if (!existing.has(base)) return base;
+  let suffix = 2;
+  while (existing.has(`${base} ${suffix}`)) {
+    suffix += 1;
+  }
+  return `${base} ${suffix}`;
 }
 
 export function upsertLayout(state: WorkspaceState, layout: GridLayout): WorkspaceState {
@@ -517,6 +769,9 @@ export function deleteLayout(state: WorkspaceState, id: string): WorkspaceState 
   const nextLogicalWorkspaces = state.logicalWorkspaces.map((ws) =>
     ws.layoutID === id ? { ...ws, layoutID: null } : ws,
   );
+  const nextWindowRules = state.windowRules.map((rule) =>
+    rule.layoutID === id ? { ...rule, layoutID: null } : rule,
+  );
 
   return {
     ...state,
@@ -525,18 +780,22 @@ export function deleteLayout(state: WorkspaceState, id: string): WorkspaceState 
     displayAssignments: nextDisplays,
     workspaceAssignments: nextWorkspaces,
     logicalWorkspaces: nextLogicalWorkspaces,
+    windowRules: nextWindowRules,
   };
 }
 
 /**
  * Resets all grid layouts and display/workspace assignments back to built-in starter presets,
- * preserving `settings` and App Workspaces (clearing any layout references to deleted layouts).
+ * preserving `settings`, App Workspaces, and App Rules (clearing any layout references to deleted layouts).
  */
 export function resetLayoutsToDefaults(state: WorkspaceState): WorkspaceState {
   const presets = starterPresets();
   const validIDs = new Set(presets.map((p) => p.id));
   const nextLogicalWorkspaces = state.logicalWorkspaces.map((ws) =>
     ws.layoutID && !validIDs.has(ws.layoutID) ? { ...ws, layoutID: null } : ws,
+  );
+  const nextWindowRules = state.windowRules.map((rule) =>
+    rule.layoutID && !validIDs.has(rule.layoutID) ? { ...rule, layoutID: null } : rule,
   );
   return {
     ...state,
@@ -545,6 +804,7 @@ export function resetLayoutsToDefaults(state: WorkspaceState): WorkspaceState {
     displayAssignments: {},
     workspaceAssignments: {},
     logicalWorkspaces: nextLogicalWorkspaces,
+    windowRules: nextWindowRules,
   };
 }
 
@@ -685,6 +945,16 @@ function decodeLogicalWorkspaceArray(raw: unknown): LogicalWorkspace[] {
   return parsed;
 }
 
+function decodeWindowRuleArray(raw: unknown): WindowRule[] {
+  if (!Array.isArray(raw)) return [];
+  const parsed: WindowRule[] = [];
+  for (const item of raw) {
+    const rule = decodeWindowRule(item);
+    if (rule) parsed.push(rule);
+  }
+  return parsed;
+}
+
 function checkByteSize(jsonText: string): void {
   const bytes = jsonText.length * 3; // fast upper bound (max 3 UTF-8 bytes per UTF-16 code unit); exact UTF-8 check below if close
   if (bytes > MAX_STATE_FILE_BYTES) {
@@ -728,21 +998,28 @@ export function parseWorkspaceStateJson(jsonText: string): WorkspaceState {
     throw new PresetStoreError("invalidFormat", "Workspace state JSON is missing valid layouts.");
   }
 
-  return createWorkspaceState({
-    schemaVersion: typeof obj.schemaVersion === "number" ? obj.schemaVersion : 1,
+  const rawSchemaVersion = typeof obj.schemaVersion === "number" ? obj.schemaVersion : 1;
+  let state = createWorkspaceState({
+    schemaVersion: rawSchemaVersion,
     layouts,
     displayAssignments: stringRecord(obj.displayAssignments),
     workspaceAssignments: stringRecord(obj.workspaceAssignments),
     spaceNames: stringRecord(obj.spaceNames),
     spaceShortcuts: shortcutRecord(obj.spaceShortcuts),
+    spaceMoveShortcuts: shortcutRecord(obj.spaceMoveShortcuts),
     logicalWorkspaces: decodeLogicalWorkspaceArray(obj.logicalWorkspaces),
     activeLogicalWorkspaceID:
       typeof obj.activeLogicalWorkspaceID === "string"
         ? obj.activeLogicalWorkspaceID
         : null,
+    windowRules: decodeWindowRuleArray(obj.windowRules),
     defaultLayoutID: typeof obj.defaultLayoutID === "string" ? obj.defaultLayoutID : undefined,
     settings: decodeAppSettings(obj.settings),
   });
+  if (rawSchemaVersion < CURRENT_WORKSPACE_SCHEMA_VERSION) {
+    state = seedMissingDefaultShortcuts(state);
+  }
+  return state;
 }
 
 /** Serializes `WorkspaceState` as pretty-printed JSON. */

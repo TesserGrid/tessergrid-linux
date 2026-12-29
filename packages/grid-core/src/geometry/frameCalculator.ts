@@ -27,6 +27,7 @@ import {
 import { type SplitNode, type TrackAxis, isLeafNode } from "../models/splitNode.js";
 import {
   type Rect,
+  type Size,
   rectContainsPoint,
   rectIntersection,
   rectMaxX,
@@ -606,4 +607,174 @@ export function shrunkTarget(
     .map((t) => t.leafID)
     .filter((id): id is string => id !== null);
   return nextIDs.length === 0 ? clamped : mosaicTarget(nextIDs);
+}
+
+// MARK: - Quick Snap Targets (Halves, Quarters, Direct Tile Index, Center)
+
+const QUICK_SNAP_KEYS: readonly string[] = [
+  "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
+  "A", "B", "C", "D", "E", "F", "G", "H", "I", "J",
+  "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T",
+  "U", "V", "W", "X", "Y", "Z",
+];
+
+/**
+ * Returns the single-key jump label (`1`–`9`, `0`, `A`–`Z`) for a 1-based tile index (`1...36`),
+ * or `null` beyond 36 tiles.
+ */
+export function quickSnapKeyLabel(oneBasedIndex: number): string | null {
+  if (!Number.isFinite(oneBasedIndex)) return null;
+  const idx = Math.trunc(oneBasedIndex);
+  if (idx < 1 || idx > QUICK_SNAP_KEYS.length) return null;
+  return QUICK_SNAP_KEYS[idx - 1]!;
+}
+
+/**
+ * Resolves a typed Quick Snap key (`1`–`9`, `0`, `A`–`Z`, case-insensitive) to a 1-based tile index (`1...36`).
+ */
+export function oneBasedTileIndexForQuickSnapKey(key: string): number | null {
+  const normalized = key.trim().toUpperCase();
+  if (!normalized) return null;
+  const idx = QUICK_SNAP_KEYS.indexOf(normalized);
+  return idx >= 0 ? idx + 1 : null;
+}
+
+/**
+ * Returns the `SnapTarget` for the 1-based tile number shown in the overlay (`1...tileCount`),
+ * or `null` if `oneBasedIndex` is out of range.
+ */
+export function tileTarget(
+  oneBasedIndex: number,
+  layout: GridLayout,
+  containerRect: Rect,
+): SnapTarget | null {
+  if (!Number.isFinite(oneBasedIndex) || oneBasedIndex < 1) return null;
+  const idx = Math.trunc(oneBasedIndex);
+  const resolved = resolveTiles(layout, containerRect);
+  if (idx > resolved.length) return null;
+  const tile = resolved[idx - 1]!;
+  if (tile.leafID !== null) {
+    return mosaicTarget([tile.leafID]);
+  }
+  if (tile.cellSpan !== null) {
+    return regularTarget(tile.cellSpan);
+  }
+  return null;
+}
+
+/**
+ * Computes a half-screen `SnapTarget` along `edge` (`"left"`, `"right"`, `"up"`, `"down"`)
+ * for either a regular or dynamic mosaic layout.
+ */
+export function halfTarget(
+  edge: GridDirection,
+  layout: GridLayout,
+  containerRect: Rect,
+): SnapTarget {
+  if (!isMosaicLayout(layout)) {
+    const rowCount = getRowCount(layout);
+    const colCount = getColumnCount(layout);
+    const maxRow = Math.max(0, rowCount - 1);
+    const maxCol = Math.max(0, colCount - 1);
+    const midCol = Math.max(0, Math.floor(colCount / 2) - 1);
+    const midRow = Math.max(0, Math.floor(rowCount / 2) - 1);
+    switch (edge) {
+      case "left":
+        return regularTarget({ rowStart: 0, rowEnd: maxRow, colStart: 0, colEnd: midCol });
+      case "right": {
+        const startCol = colCount >= 2 ? Math.min(maxCol, midCol + 1) : 0;
+        return regularTarget({ rowStart: 0, rowEnd: maxRow, colStart: startCol, colEnd: maxCol });
+      }
+      case "up":
+        return regularTarget({ rowStart: 0, rowEnd: midRow, colStart: 0, colEnd: maxCol });
+      case "down": {
+        const startRow = rowCount >= 2 ? Math.min(maxRow, midRow + 1) : 0;
+        return regularTarget({ rowStart: startRow, rowEnd: maxRow, colStart: 0, colEnd: maxCol });
+      }
+    }
+  }
+
+  const rect = standardizeRect(containerRect);
+  let halfRect: Rect;
+  switch (edge) {
+    case "left":
+      halfRect = { x: rect.x, y: rect.y, width: rect.width / 2, height: rect.height };
+      break;
+    case "right":
+      halfRect = { x: rectMidX(rect), y: rect.y, width: rect.width / 2, height: rect.height };
+      break;
+    case "up":
+      halfRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height / 2 };
+      break;
+    case "down":
+      halfRect = { x: rect.x, y: rectMidY(rect), width: rect.width, height: rect.height / 2 };
+      break;
+  }
+  return nearestTarget(halfRect, layout, rect, 0.45);
+}
+
+/**
+ * Computes a quarter-screen `SnapTarget` (`horizontal`: `"left"`/`"right"`, `vertical`: `"up"`/`"down"`).
+ */
+export function quarterTarget(
+  horizontal: "left" | "right",
+  vertical: "up" | "down",
+  layout: GridLayout,
+  containerRect: Rect,
+): SnapTarget {
+  if (!isMosaicLayout(layout)) {
+    const rowCount = getRowCount(layout);
+    const colCount = getColumnCount(layout);
+    const maxRow = Math.max(0, rowCount - 1);
+    const maxCol = Math.max(0, colCount - 1);
+    const midCol = Math.max(0, Math.floor(colCount / 2) - 1);
+    const midRow = Math.max(0, Math.floor(rowCount / 2) - 1);
+    const colStart = horizontal === "right" && colCount >= 2 ? Math.min(maxCol, midCol + 1) : 0;
+    const colEnd = horizontal === "right" ? maxCol : midCol;
+    const rowStart = vertical === "down" && rowCount >= 2 ? Math.min(maxRow, midRow + 1) : 0;
+    const rowEnd = vertical === "down" ? maxRow : midRow;
+    return regularTarget({ rowStart, rowEnd, colStart, colEnd });
+  }
+
+  const rect = standardizeRect(containerRect);
+  const qX = horizontal === "right" ? rectMidX(rect) : rect.x;
+  const qY = vertical === "down" ? rectMidY(rect) : rect.y;
+  const quarterRect: Rect = {
+    x: qX,
+    y: qY,
+    width: rect.width / 2,
+    height: rect.height / 2,
+  };
+  return nearestTarget(quarterRect, layout, rect, 0.45);
+}
+
+/**
+ * Computes a centered frame for `windowSize` inside `containerRect` respecting `outerMargin`,
+ * shrinking only if the window exceeds the usable area.
+ */
+export function centeredRect(
+  windowSize: Size,
+  containerRect: Rect,
+  outerMargin = 0,
+): Rect {
+  const rect = standardizeRect(containerRect);
+  const safeMargin = Number.isFinite(outerMargin) ? Math.max(0, outerMargin) : 0;
+  const usableWidth = Math.max(1, rect.width - 2 * safeMargin);
+  const usableHeight = Math.max(1, rect.height - 2 * safeMargin);
+  const width =
+    Number.isFinite(windowSize.width) && windowSize.width > 0
+      ? Math.min(windowSize.width, usableWidth)
+      : usableWidth;
+  const height =
+    Number.isFinite(windowSize.height) && windowSize.height > 0
+      ? Math.min(windowSize.height, usableHeight)
+      : usableHeight;
+  const x = roundCoord(rect.x + safeMargin + (usableWidth - width) / 2.0);
+  const y = roundCoord(rect.y + safeMargin + (usableHeight - height) / 2.0);
+  return {
+    x,
+    y,
+    width: Math.max(1, roundCoord(width)),
+    height: Math.max(1, roundCoord(height)),
+  };
 }

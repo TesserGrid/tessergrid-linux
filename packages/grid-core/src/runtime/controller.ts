@@ -1,9 +1,14 @@
 import {
+  centeredRect,
   expandedTarget,
+  halfTarget,
   movedTarget,
   nearestTarget,
+  quarterTarget,
   rectForTarget,
+  resolveTiles,
   shrunkTarget,
+  tileTarget,
   unionTarget,
 } from "../geometry/frameCalculator.js";
 import {
@@ -14,14 +19,21 @@ import {
 import {
   type Point,
   type Rect,
+  type Size,
   framesAlign,
   rectContainsPoint,
   rectIntersection,
+  rectMaxX,
+  rectMaxY,
   rectMidX,
   rectMidY,
+  rectMinX,
+  rectMinY,
+  roundCoord,
   standardizeRect,
 } from "../geometry/rect.js";
 import { hitTestTarget } from "../geometry/zoneHitTester.js";
+import { t } from "../i18n/localization.js";
 import {
   type DragTriggerModifier,
   resolveSecondarySweepModifier,
@@ -43,7 +55,7 @@ import {
   layoutsEqual,
   removeTrack,
 } from "../models/gridLayout.js";
-import { type SnapTarget, snapTargetsEqual } from "../models/gridTile.js";
+import { type SnapTarget, snapTargetsEqual, tileSnapTarget } from "../models/gridTile.js";
 import {
   type CreateLogicalWorkspaceInput,
   type LogicalWorkspace,
@@ -54,21 +66,30 @@ import type { ShortcutAction, ShortcutBinding } from "../models/shortcutBinding.
 import type { TrackAxis } from "../models/splitNode.js";
 import { WindowFrameHistory } from "../models/windowFrameHistory.js";
 import {
+  type CreateWindowRuleInput,
+  type WindowRule,
+  createWindowRule,
+} from "../models/windowRule.js";
+import {
   type WorkspaceState,
   assignLayout,
   clearWorkspaceAssignment,
   customNameForSpace,
   deleteLayout,
   deleteLogicalWorkspace,
+  deleteWindowRule,
+  matchingWindowRule,
   removeDuplicateShortcuts,
   resetLayoutsToDefaults,
   resetSettingsToDefaults,
   resolveLayoutForWorkspace,
   setActiveLogicalWorkspace,
   setCustomSpaceName,
+  setSpaceMoveShortcut,
   setSpaceShortcut,
   upsertLayout,
   upsertLogicalWorkspace,
+  upsertWindowRule,
 } from "../persistence/workspaceState.js";
 
 /** Connected Linux monitor in global top-left logical coordinates. */
@@ -118,6 +139,16 @@ export interface OverlayState {
   readonly sweepModifierLabel: string;
   readonly workspaceName: string | null;
   readonly isGridLocked: boolean;
+  readonly overlayOpacity: number;
+}
+
+export interface QuickSnapOverlayState {
+  readonly display: DisplayInfo;
+  readonly layout: GridLayout;
+  readonly highlightedTarget: SnapTarget | null;
+  readonly workspaceName: string | null;
+  readonly windowAppName: string | null;
+  readonly overlayOpacity: number;
 }
 
 /** Platform bridge implemented by GNOME Shell, KDE KWin 6, and X11 adapters. */
@@ -126,16 +157,22 @@ export interface CompositorAdapter {
   getActiveWorkspace(displayID?: string): WorkspaceInfo | null;
   getWorkspaces?(displayID?: string): WorkspaceInfo[];
   getFocusedWindow(): ManagedWindowInfo | null;
+  /** Enumerates visible, resizable standard windows on `displayID` in front-to-back z-order. */
+  getVisibleWindows?(displayID: string): ManagedWindowInfo[];
   getWindowFrame(windowID: string): Rect | null;
   setWindowFrame(windowID: string, frame: Rect, constrainBounds?: Rect): boolean;
   persistState(state: WorkspaceState): void;
   showDragOverlay?(overlay: OverlayState): void;
   hideOverlay?(): void;
+  showQuickSnapOverlay?(overlay: QuickSnapOverlayState): void;
+  hideQuickSnapOverlay?(): void;
   flashSnapFeedback?(display: DisplayInfo, layout: GridLayout, target: SnapTarget): void;
   flashToast?(display: DisplayInfo, title: string, subtitle: string): void;
   toggleGridEditor?(display: DisplayInfo, spaceID: string | null): void;
   /** Switches the compositor to the native desktop/workspace identified by `spaceID`. */
   switchToWorkspace?(spaceID: string): boolean;
+  /** Moves `windowID` to the native desktop/workspace identified by `spaceID`. */
+  moveWindowToWorkspace?(windowID: string, spaceID: string, follow: boolean): boolean;
   /**
    * Raises/unminimizes windows belonging to `assignedAppIDs` (and optionally minimizes/hides
    * other non-excluded windows when `hideOtherApps` is `true`).
@@ -153,13 +190,18 @@ interface SnappedWindowEntry {
   readonly displayID: string;
   readonly spaceID: string | null;
   readonly target: SnapTarget;
+  /** Pre-snap window size preserved across consecutive snaps for Drag-to-Unsnap restoration. */
+  readonly originalSize: Size | null;
 }
 
 interface MoveDragSession {
   readonly window: ManagedWindowInfo;
   readonly initialFrame: Rect;
+  readonly startedAtMs: number;
   isOverlayShowing: boolean;
   isCancelled: boolean;
+  isEdgeOverlayTriggered: boolean;
+  edgeSnapDirection: GridDirection | null;
   activeDisplay: DisplayInfo | null;
   activeTarget: SnapTarget | null;
   sweepAnchorTarget: SnapTarget | null;
@@ -282,6 +324,67 @@ export function isModifierPressed(
   }
 }
 
+const MAX_SNAPPED_WINDOW_ENTRIES = 256;
+const MAX_RULE_APPLIED_WINDOW_IDS = 512;
+
+function projectFrameBetweenRects(frame: Rect, srcBounds: Rect, dstBounds: Rect): Rect {
+  const normX = srcBounds.width > 0 ? (frame.x - srcBounds.x) / srcBounds.width : 0;
+  const normY = srcBounds.height > 0 ? (frame.y - srcBounds.y) / srcBounds.height : 0;
+  const normW = srcBounds.width > 0 ? frame.width / srcBounds.width : 0.5;
+  const normH = srcBounds.height > 0 ? frame.height / srcBounds.height : 0.5;
+  return {
+    x: dstBounds.x + normX * dstBounds.width,
+    y: dstBounds.y + normY * dstBounds.height,
+    width: Math.max(1, normW * dstBounds.width),
+    height: Math.max(1, normH * dstBounds.height),
+  };
+}
+
+function directionalSwapScore(origin: Rect, candidate: Rect, direction: GridDirection): number {
+  switch (direction) {
+    case "left": {
+      const primaryGap = Math.max(0, rectMinX(origin) - rectMaxX(candidate));
+      const overlap = Math.max(
+        0,
+        Math.min(rectMaxY(origin), rectMaxY(candidate)) -
+          Math.max(rectMinY(origin), rectMinY(candidate)),
+      );
+      const perp = Math.abs(rectMidY(origin) - rectMidY(candidate));
+      return primaryGap * 4.0 + (overlap > 0 ? perp * 0.25 : perp * 2.0 + 500);
+    }
+    case "right": {
+      const primaryGap = Math.max(0, rectMinX(candidate) - rectMaxX(origin));
+      const overlap = Math.max(
+        0,
+        Math.min(rectMaxY(origin), rectMaxY(candidate)) -
+          Math.max(rectMinY(origin), rectMinY(candidate)),
+      );
+      const perp = Math.abs(rectMidY(origin) - rectMidY(candidate));
+      return primaryGap * 4.0 + (overlap > 0 ? perp * 0.25 : perp * 2.0 + 500);
+    }
+    case "up": {
+      const primaryGap = Math.max(0, rectMinY(origin) - rectMaxY(candidate));
+      const overlap = Math.max(
+        0,
+        Math.min(rectMaxX(origin), rectMaxX(candidate)) -
+          Math.max(rectMinX(origin), rectMinX(candidate)),
+      );
+      const perp = Math.abs(rectMidX(origin) - rectMidX(candidate));
+      return primaryGap * 4.0 + (overlap > 0 ? perp * 0.25 : perp * 2.0 + 500);
+    }
+    case "down": {
+      const primaryGap = Math.max(0, rectMinY(candidate) - rectMaxY(origin));
+      const overlap = Math.max(
+        0,
+        Math.min(rectMaxX(origin), rectMaxX(candidate)) -
+          Math.max(rectMinX(origin), rectMinX(candidate)),
+      );
+      const perp = Math.abs(rectMidX(origin) - rectMidX(candidate));
+      return primaryGap * 4.0 + (overlap > 0 ? perp * 0.25 : perp * 2.0 + 500);
+    }
+  }
+}
+
 /**
  * Shared platform-independent TesserGrid controller used by GNOME Shell, KDE KWin 6, and X11.
  */
@@ -290,9 +393,17 @@ export class TesserGridController {
   private readonly adapter: CompositorAdapter;
   private readonly frameHistory = new WindowFrameHistory<string>(20, 200);
   private readonly snappedWindows = new Map<string, SnappedWindowEntry>();
+  private readonly ruleAppliedWindowIDs = new Set<string>();
   private moveDrag: MoveDragSession | null = null;
   private resizeDrag: ResizeDragSession | null = null;
   private _isGridEditorOpen = false;
+  private _isQuickSnapOverlayOpen = false;
+  private quickSnapContext: {
+    window: ManagedWindowInfo;
+    display: DisplayInfo;
+    spaceID: string | null;
+    layout: GridLayout;
+  } | null = null;
 
   constructor(initialState: WorkspaceState, adapter: CompositorAdapter) {
     this._state = initialState;
@@ -309,6 +420,18 @@ export class TesserGridController {
 
   get customLayouts(): GridLayout[] {
     return getCustomLayouts(this._state.layouts);
+  }
+
+  get isPaused(): boolean {
+    return this._state.settings.isPaused;
+  }
+
+  get windowRules(): readonly WindowRule[] {
+    return this._state.windowRules;
+  }
+
+  get isQuickSnapOverlayOpen(): boolean {
+    return this._isQuickSnapOverlayOpen;
   }
 
   get logicalWorkspaces(): readonly LogicalWorkspace[] {
@@ -384,20 +507,37 @@ export class TesserGridController {
     this.adapter.persistState(this._state);
   }
 
+  setSpaceMoveShortcut(spaceID: string, binding: ShortcutBinding | null): void {
+    let next = this._state;
+    if (binding) {
+      next = removeDuplicateShortcuts(next, binding, { spaceMoveID: spaceID });
+    }
+    next = setSpaceMoveShortcut(next, spaceID, binding);
+    this._state = next;
+    this.adapter.persistState(this._state);
+  }
+
   setShortcut(action: ShortcutAction, binding: ShortcutBinding | null): void {
     let next = this._state;
     if (binding) {
       next = removeDuplicateShortcuts(next, binding, { action });
     }
     const nextShortcuts = { ...next.settings.shortcuts };
+    const nextCleared = new Set<ShortcutAction>(next.settings.clearedShortcutActions);
     if (binding) {
       nextShortcuts[action] = binding;
+      nextCleared.delete(action);
     } else {
       delete nextShortcuts[action];
+      nextCleared.add(action);
     }
     this._state = {
       ...next,
-      settings: { ...next.settings, shortcuts: nextShortcuts },
+      settings: {
+        ...next.settings,
+        shortcuts: nextShortcuts,
+        clearedShortcutActions: Array.from(nextCleared),
+      },
     };
     this.adapter.persistState(this._state);
   }
@@ -407,6 +547,11 @@ export class TesserGridController {
     let next = this._state;
     if (workspace.shortcut) {
       next = removeDuplicateShortcuts(next, workspace.shortcut, { workspaceID: workspace.id });
+    }
+    if (workspace.moveWindowShortcut) {
+      next = removeDuplicateShortcuts(next, workspace.moveWindowShortcut, {
+        workspaceMoveID: workspace.id,
+      });
     }
     next = upsertLogicalWorkspace(next, workspace);
     this._state = next;
@@ -418,6 +563,11 @@ export class TesserGridController {
     let next = this._state;
     if (workspace.shortcut) {
       next = removeDuplicateShortcuts(next, workspace.shortcut, { workspaceID: workspace.id });
+    }
+    if (workspace.moveWindowShortcut) {
+      next = removeDuplicateShortcuts(next, workspace.moveWindowShortcut, {
+        workspaceMoveID: workspace.id,
+      });
     }
     next = upsertLogicalWorkspace(next, workspace);
     this._state = next;
@@ -434,6 +584,75 @@ export class TesserGridController {
     next = upsertLogicalWorkspace(next, { ...existing, shortcut: binding });
     this._state = next;
     this.adapter.persistState(this._state);
+  }
+
+  setLogicalWorkspaceMoveShortcut(workspaceID: string, binding: ShortcutBinding | null): void {
+    const existing = this._state.logicalWorkspaces.find((w) => w.id === workspaceID);
+    if (!existing) return;
+    let next = this._state;
+    if (binding) {
+      next = removeDuplicateShortcuts(next, binding, { workspaceMoveID: workspaceID });
+    }
+    next = upsertLogicalWorkspace(next, { ...existing, moveWindowShortcut: binding });
+    this._state = next;
+    this.adapter.persistState(this._state);
+  }
+
+  // MARK: - Per-App Auto-Snap Rules
+
+  createWindowRule(input: CreateWindowRuleInput): WindowRule {
+    const rule = createWindowRule(input);
+    this._state = upsertWindowRule(this._state, rule);
+    this.adapter.persistState(this._state);
+    return this._state.windowRules.find((r) => r.id === rule.id) ?? rule;
+  }
+
+  updateWindowRule(rule: WindowRule): void {
+    this._state = upsertWindowRule(this._state, rule);
+    this.adapter.persistState(this._state);
+  }
+
+  deleteWindowRule(ruleID: string): boolean {
+    const next = deleteWindowRule(this._state, ruleID);
+    if (!next) return false;
+    this._state = next;
+    this.adapter.persistState(this._state);
+    return true;
+  }
+
+  /**
+   * Evaluates per-app auto-snap rules for a newly opened window without overriding
+   * already-processed windows, paused mode, or excluded apps.
+   */
+  applyMatchingRuleToWindow(window: ManagedWindowInfo): boolean {
+    if (this._state.settings.isPaused) return false;
+    if (this.isAppExcluded(window.appID)) return false;
+    if (window.isResizable === false) return false;
+    if (this.ruleAppliedWindowIDs.has(window.id)) return false;
+
+    const rule = matchingWindowRule(this._state, window.appID, window.title);
+    if (!rule) return false;
+
+    const displays = this.adapter.getDisplays();
+    const frame = this.adapter.getWindowFrame(window.id) ?? window.frame;
+    const targetDisplay =
+      (rule.displayID ? displays.find((d) => d.id === rule.displayID) : null) ??
+      displayForWindowFrame(displays, frame) ??
+      primaryDisplay(displays);
+    if (!targetDisplay) return false;
+
+    const spaceID = this.adapter.getActiveWorkspace(targetDisplay.id)?.id ?? null;
+    const layout =
+      (rule.layoutID ? this._state.layouts.find((l) => l.id === rule.layoutID) : null) ??
+      resolveLayoutForWorkspace(this._state, targetDisplay.id, spaceID);
+
+    const target =
+      tileTarget(rule.tileIndex, layout, targetDisplay.workArea) ??
+      tileTarget(1, layout, targetDisplay.workArea);
+    if (!target) return false;
+
+    this.recordRuleAppliedWindow(window.id);
+    return this.snapWindow(window, target, layout, targetDisplay, spaceID);
   }
 
   deleteLogicalWorkspace(workspaceID: string): boolean {
@@ -494,13 +713,149 @@ export class TesserGridController {
       if (assignedSet.size > 0) {
         parts.push(assignedSet.size === 1 ? "1 app" : `${assignedSet.size} apps`);
       }
-      this.adapter.flashToast?.(
+      this.emitToast(
         targetDisplay,
         logicalWorkspaceDisplayName(workspace),
         parts.join(" • "),
       );
     }
     return true;
+  }
+
+  /**
+   * Assigns the focused window's application to `workspaceID` (removing it from the currently active
+   * App Workspace if different) and optionally follows/hides windows according to `followWindowToDesktop`.
+   */
+  sendFrontWindowAppToLogicalWorkspace(workspaceID: string, showFeedback = true): boolean {
+    if (this._state.settings.isPaused) return false;
+    const focused = this.focusedEligibleWindow();
+    if (!focused || !focused.appID.trim()) return false;
+    const targetWorkspace = this._state.logicalWorkspaces.find((w) => w.id === workspaceID);
+    if (!targetWorkspace) return false;
+
+    const appID = focused.appID.trim();
+    const updatedTarget = createLogicalWorkspace({
+      ...targetWorkspace,
+      assignedAppIdentifiers: [...targetWorkspace.assignedAppIdentifiers, appID],
+    });
+    let nextState = upsertLogicalWorkspace(this._state, updatedTarget);
+
+    const activeID = nextState.activeLogicalWorkspaceID;
+    if (activeID && activeID !== workspaceID) {
+      const activeWS = nextState.logicalWorkspaces.find((w) => w.id === activeID);
+      if (activeWS) {
+        const filteredApps = activeWS.assignedAppIdentifiers.filter(
+          (id) => id.toLowerCase() !== appID.toLowerCase(),
+        );
+        if (filteredApps.length !== activeWS.assignedAppIdentifiers.length) {
+          nextState = upsertLogicalWorkspace(nextState, {
+            ...activeWS,
+            assignedAppIdentifiers: filteredApps,
+          });
+        }
+      }
+    }
+
+    this._state = nextState;
+    this.adapter.persistState(this._state);
+
+    const display = this.resolveActiveDisplay();
+    if (this._state.settings.followWindowToDesktop) {
+      this.activateLogicalWorkspace(workspaceID, showFeedback);
+      return true;
+    }
+
+    // Stay in current workspace: re-apply active workspace visibility if hiding other apps
+    if (activeID && activeID !== workspaceID) {
+      const activeWS = this._state.logicalWorkspaces.find((w) => w.id === activeID);
+      if (activeWS && activeWS.assignedAppIdentifiers.length > 0 && activeWS.hideOtherApps) {
+        this.adapter.applyWorkspaceAppVisibility?.(
+          new Set(activeWS.assignedAppIdentifiers),
+          true,
+          new Set(this._state.settings.excludedAppIdentifiers),
+        );
+      }
+    }
+
+    if (showFeedback && display) {
+      this.emitToast(
+        display,
+        t("Sent to Workspace"),
+        `${focused.title || appID} → ${logicalWorkspaceDisplayName(updatedTarget)}`,
+      );
+    }
+    return true;
+  }
+
+  /**
+   * Moves the focused window to the native desktop/workspace `spaceID`, honoring
+   * `followWindowToDesktop` and `realignWindowOnDesktopMove`.
+   */
+  moveFrontWindowToDesktop(spaceID: string, showFeedback = true): boolean {
+    if (this._state.settings.isPaused) return false;
+    const ctx = this.resolveFocusedContext();
+    if (!ctx) return false;
+
+    const allWorkspaces = this.adapter.getWorkspaces?.(ctx.display.id) ?? [];
+    const targetWS = allWorkspaces.find((w) => w.id === spaceID) ?? null;
+    const targetTitle = targetWS
+      ? this.displayNameForWorkspace(targetWS)
+      : (customNameForSpace(this._state, spaceID) ?? "Workspace");
+
+    if (ctx.spaceID === spaceID) {
+      if (showFeedback) {
+        this.emitToast(ctx.display, targetTitle, t("Already on this Desktop"));
+      }
+      return true;
+    }
+
+    const follow = this._state.settings.followWindowToDesktop;
+    const moved = this.adapter.moveWindowToWorkspace?.(ctx.window.id, spaceID, follow) ?? false;
+    if (!moved) return false;
+
+    if (follow && this._state.activeLogicalWorkspaceID !== null) {
+      this._state = setActiveLogicalWorkspace(this._state, null);
+      this.adapter.persistState(this._state);
+    }
+
+    if (this._state.settings.realignWindowOnDesktopMove && ctx.window.isResizable !== false) {
+      const destLayout = resolveLayoutForWorkspace(this._state, ctx.display.id, spaceID);
+      const sourceTarget =
+        this.resolveSnappedTarget(ctx.window.id, ctx.frame, ctx.display, ctx.spaceID, ctx.layout) ??
+        nearestTarget(ctx.frame, ctx.layout, ctx.display.workArea);
+      const destTarget =
+        getLayoutKind(ctx.layout) === getLayoutKind(destLayout)
+          ? clampTargetToLayout(destLayout, sourceTarget)
+          : nearestTarget(ctx.frame, destLayout, ctx.display.workArea);
+      this.snapWindow(ctx.window, destTarget, destLayout, ctx.display, spaceID);
+    } else {
+      const existing = this.snappedWindows.get(ctx.window.id);
+      if (existing) {
+        this.recordSnappedEntry({ ...existing, spaceID });
+      }
+    }
+
+    if (showFeedback) {
+      this.emitToast(ctx.display, t("Moved Window"), targetTitle);
+    }
+    return true;
+  }
+
+  /** Moves the focused window to the next (`step = +1`) or previous (`step = -1`) native desktop/workspace. */
+  moveFrontWindowToAdjacentDesktop(step: number, showFeedback = true): boolean {
+    if (this._state.settings.isPaused) return false;
+    const ctx = this.resolveFocusedContext();
+    if (!ctx) return false;
+    const workspaces = this.adapter.getWorkspaces?.(ctx.display.id) ?? [];
+    if (workspaces.length <= 1) return false;
+
+    const currentIdx = workspaces.findIndex(
+      (w) => w.id === ctx.spaceID || w.isCurrent,
+    );
+    if (currentIdx === -1) return false;
+    const nextIdx = currentIdx + step;
+    if (nextIdx < 0 || nextIdx >= workspaces.length) return false;
+    return this.moveFrontWindowToDesktop(workspaces[nextIdx]!.id, showFeedback);
   }
 
   /**
@@ -523,7 +878,7 @@ export class TesserGridController {
         const title = targetWS
           ? this.displayNameForWorkspace(targetWS)
           : (customNameForSpace(this._state, spaceID) ?? "Workspace");
-        this.adapter.flashToast?.(targetDisplay, title, "Already active");
+        this.emitToast(targetDisplay, title, t("Already active"));
       }
       return true;
     }
@@ -541,7 +896,7 @@ export class TesserGridController {
         ? this.displayNameForWorkspace(targetWS)
         : (customNameForSpace(this._state, spaceID) ?? "Workspace");
       const layout = resolveLayoutForWorkspace(this._state, targetDisplay.id, spaceID);
-      this.adapter.flashToast?.(targetDisplay, title, layout.name);
+      this.emitToast(targetDisplay, title, layout.name);
     }
     return true;
   }
@@ -571,12 +926,16 @@ export class TesserGridController {
 
   onWindowClosed(windowID: string): void {
     this.snappedWindows.delete(windowID);
+    this.ruleAppliedWindowIDs.delete(windowID);
     this.frameHistory.clear(windowID);
     if (this.moveDrag?.window.id === windowID) {
       this.cancelDrag();
     }
     if (this.resizeDrag?.window.id === windowID) {
       this.resizeDrag = null;
+    }
+    if (this.quickSnapContext?.window.id === windowID) {
+      this.dismissQuickSnapOverlay();
     }
   }
 
@@ -588,6 +947,14 @@ export class TesserGridController {
   // MARK: - Shortcut Dispatch
 
   handleShortcutAction(action: ShortcutAction): void {
+    if (action === "togglePause") {
+      this.togglePause(true);
+      return;
+    }
+    if (this._state.settings.isPaused) {
+      return;
+    }
+
     switch (action) {
       case "moveLeft":
         this.moveFrontWindow("left", true);
@@ -606,6 +973,24 @@ export class TesserGridController {
         break;
       case "moveToPreviousDisplay":
         this.moveFrontWindowToAdjacentDisplay(-1, true);
+        break;
+      case "moveToNextDesktop":
+        this.moveFrontWindowToAdjacentDesktop(1, true);
+        break;
+      case "moveToPreviousDesktop":
+        this.moveFrontWindowToAdjacentDesktop(-1, true);
+        break;
+      case "swapLeft":
+        this.swapFrontWindow("left", true);
+        break;
+      case "swapRight":
+        this.swapFrontWindow("right", true);
+        break;
+      case "swapUp":
+        this.swapFrontWindow("up", true);
+        break;
+      case "swapDown":
+        this.swapFrontWindow("down", true);
         break;
       case "expandLeft":
         this.expandFrontWindow("left", true);
@@ -631,6 +1016,39 @@ export class TesserGridController {
       case "shrinkDown":
         this.shrinkFrontWindow("down", true);
         break;
+      case "snapLeftHalf":
+        this.snapFrontWindowHalf("left", true);
+        break;
+      case "snapRightHalf":
+        this.snapFrontWindowHalf("right", true);
+        break;
+      case "snapTopHalf":
+        this.snapFrontWindowHalf("up", true);
+        break;
+      case "snapBottomHalf":
+        this.snapFrontWindowHalf("down", true);
+        break;
+      case "snapTopLeftQuarter":
+        this.snapFrontWindowQuarter("left", "up", true);
+        break;
+      case "snapTopRightQuarter":
+        this.snapFrontWindowQuarter("right", "up", true);
+        break;
+      case "snapBottomLeftQuarter":
+        this.snapFrontWindowQuarter("left", "down", true);
+        break;
+      case "snapBottomRightQuarter":
+        this.snapFrontWindowQuarter("right", "down", true);
+        break;
+      case "centerWindow":
+        this.centerFrontWindow(true);
+        break;
+      case "quickSnapOverlay":
+        this.toggleQuickSnapOverlay();
+        break;
+      case "tileAllWindows":
+        this.tileAllOpenWindows(true);
+        break;
       case "snapFullGrid":
         this.snapFrontWindowFullGrid(true);
         break;
@@ -638,6 +1056,7 @@ export class TesserGridController {
         this.undoLastSnap(true);
         break;
       case "toggleGridEditor": {
+        this.dismissQuickSnapOverlay();
         const display = this.resolveActiveDisplay();
         if (display) {
           const spaceID = this.adapter.getActiveWorkspace(display.id)?.id ?? null;
@@ -647,6 +1066,9 @@ export class TesserGridController {
       }
       case "cycleNextLayout":
         this.cycleNextLayout(true);
+        break;
+      case "cyclePreviousLayout":
+        this.cyclePreviousLayout(true);
         break;
       case "toggleLockGridLayout":
         this.toggleLockGridLayout(true);
@@ -665,34 +1087,315 @@ export class TesserGridController {
     overrideUndoFrame?: Rect,
   ): boolean {
     if (this.isAppExcluded(window.appID)) return false;
+    if (window.isResizable === false) return false;
 
     const clamped = clampTargetToLayout(layout, target);
     const targetFrame = rectForTarget(clamped, layout, display.workArea);
     const priorFrame = overrideUndoFrame ?? this.adapter.getWindowFrame(window.id) ?? window.frame;
+    const existing = this.snappedWindows.get(window.id);
+    const originalSize: Size = existing?.originalSize ?? {
+      width: priorFrame.width,
+      height: priorFrame.height,
+    };
     this.frameHistory.record(priorFrame, window.id);
 
     const applied = this.adapter.setWindowFrame(window.id, targetFrame, display.workArea);
     if (applied) {
-      this.snappedWindows.set(window.id, {
+      this.recordSnappedEntry({
         windowID: window.id,
         appID: window.appID,
         displayID: display.id,
         spaceID,
         target: clamped,
+        originalSize,
       });
     }
     return applied;
   }
 
   snapFrontWindow(target: SnapTarget, showFeedback = false): boolean {
+    if (this._state.settings.isPaused) return false;
     const ctx = this.resolveFocusedContext();
     if (!ctx) return false;
     const clamped = clampTargetToLayout(ctx.layout, target);
     const ok = this.snapWindow(ctx.window, clamped, ctx.layout, ctx.display, ctx.spaceID);
     if (ok && showFeedback) {
-      this.adapter.flashSnapFeedback?.(ctx.display, ctx.layout, clamped);
+      this.emitSnapFeedback(ctx.display, ctx.layout, clamped);
     }
     return ok;
+  }
+
+  snapFrontWindowHalf(edge: GridDirection, showFeedback = false): boolean {
+    if (this._state.settings.isPaused) return false;
+    const ctx = this.resolveFocusedContext();
+    if (!ctx) return false;
+    const target = halfTarget(edge, ctx.layout, ctx.display.workArea);
+    return this.snapFrontWindow(target, showFeedback);
+  }
+
+  snapFrontWindowQuarter(
+    horizontal: "left" | "right",
+    vertical: "up" | "down",
+    showFeedback = false,
+  ): boolean {
+    if (this._state.settings.isPaused) return false;
+    const ctx = this.resolveFocusedContext();
+    if (!ctx) return false;
+    const target = quarterTarget(horizontal, vertical, ctx.layout, ctx.display.workArea);
+    return this.snapFrontWindow(target, showFeedback);
+  }
+
+  snapFrontWindowToTile(oneBasedIndex: number, showFeedback = false): boolean {
+    if (this._state.settings.isPaused) return false;
+    const ctx = this.resolveFocusedContext();
+    if (!ctx) return false;
+    const target = tileTarget(oneBasedIndex, ctx.layout, ctx.display.workArea);
+    if (!target) return false;
+    return this.snapFrontWindow(target, showFeedback);
+  }
+
+  centerFrontWindow(showFeedback = false): boolean {
+    if (this._state.settings.isPaused) return false;
+    const ctx = this.resolveFocusedContext();
+    if (!ctx) return false;
+    const centered = centeredRect(
+      { width: ctx.frame.width, height: ctx.frame.height },
+      ctx.display.workArea,
+      ctx.layout.outerMargin,
+    );
+    this.frameHistory.record(ctx.frame, ctx.window.id);
+    this.snappedWindows.delete(ctx.window.id);
+    const applied = this.adapter.setWindowFrame(ctx.window.id, centered, ctx.display.workArea);
+    if (applied && showFeedback) {
+      this.emitToast(ctx.display, t("Centered Window"), ctx.window.title || ctx.window.appID);
+    }
+    return applied;
+  }
+
+  toggleQuickSnapOverlay(): boolean {
+    if (this._isQuickSnapOverlayOpen) {
+      this.dismissQuickSnapOverlay();
+      return false;
+    }
+    if (this._state.settings.isPaused || this._isGridEditorOpen) return false;
+    const ctx = this.resolveFocusedContext();
+    if (!ctx) return false;
+
+    const initialTarget =
+      this.resolveSnappedTarget(ctx.window.id, ctx.frame, ctx.display, ctx.spaceID, ctx.layout) ??
+      nearestTarget(ctx.frame, ctx.layout, ctx.display.workArea);
+
+    this._isQuickSnapOverlayOpen = true;
+    this.quickSnapContext = {
+      window: ctx.window,
+      display: ctx.display,
+      spaceID: ctx.spaceID,
+      layout: ctx.layout,
+    };
+    this.adapter.showQuickSnapOverlay?.({
+      display: ctx.display,
+      layout: ctx.layout,
+      highlightedTarget: initialTarget,
+      workspaceName: this.activeWorkspaceDisplayName(ctx.display.id),
+      windowAppName: ctx.window.title || ctx.window.appID,
+      overlayOpacity: this._state.settings.overlayOpacity,
+    });
+    return true;
+  }
+
+  commitQuickSnapTarget(target: SnapTarget, showFeedback = true): boolean {
+    const ctx = this.quickSnapContext;
+    this.dismissQuickSnapOverlay();
+    if (!ctx || this._state.settings.isPaused) return false;
+    const clamped = clampTargetToLayout(ctx.layout, target);
+    const ok = this.snapWindow(ctx.window, clamped, ctx.layout, ctx.display, ctx.spaceID);
+    if (ok && showFeedback) {
+      this.emitSnapFeedback(ctx.display, ctx.layout, clamped);
+    }
+    return ok;
+  }
+
+  dismissQuickSnapOverlay(): void {
+    if (!this._isQuickSnapOverlayOpen && !this.quickSnapContext) return;
+    this._isQuickSnapOverlayOpen = false;
+    this.quickSnapContext = null;
+    this.adapter.hideQuickSnapOverlay?.();
+  }
+
+  /**
+   * Arranges all visible, resizable standard windows on the active display sequentially across
+   * the current regular or dynamic mosaic grid (focused window in Tile 1, wrapping if windows > tiles).
+   */
+  tileAllOpenWindows(showFeedback = false): number {
+    if (this._state.settings.isPaused) return 0;
+    const display = this.resolveActiveDisplay();
+    if (!display) return 0;
+    const spaceID = this.adapter.getActiveWorkspace(display.id)?.id ?? null;
+    const layout = resolveLayoutForWorkspace(this._state, display.id, spaceID);
+    const tiles = resolveTiles(layout, display.workArea);
+    if (tiles.length === 0) return 0;
+
+    const visible = (this.adapter.getVisibleWindows?.(display.id) ?? []).filter(
+      (w) => !this.isAppExcluded(w.appID) && w.isResizable !== false,
+    );
+    if (visible.length === 0) {
+      if (showFeedback) {
+        this.emitToast(display, t("No Windows to Tile"), layout.name);
+      }
+      return 0;
+    }
+
+    // Place the currently focused window first (Tile 1) if present
+    const focused = this.focusedEligibleWindow();
+    const ordered = [...visible];
+    if (focused) {
+      const idx = ordered.findIndex((w) => w.id === focused.id);
+      if (idx > 0) {
+        const [item] = ordered.splice(idx, 1);
+        ordered.unshift(item!);
+      }
+    }
+
+    let tiledCount = 0;
+    for (let i = 0; i < ordered.length; i += 1) {
+      const win = ordered[i]!;
+      const tile = tiles[i % tiles.length]!;
+      if (this.snapWindow(win, tileSnapTarget(tile), layout, display, spaceID)) {
+        tiledCount += 1;
+      }
+    }
+
+    if (showFeedback) {
+      const heading =
+        tiledCount === 1
+          ? t("Tiled 1 Window")
+          : t("Tiled {count} Windows", { count: tiledCount });
+      this.emitToast(display, heading, layout.name);
+    }
+    return tiledCount;
+  }
+
+  /**
+   * Swaps the focused window's grid position with the adjacent window in `direction`,
+   * preserving full undo history for both windows.
+   */
+  swapFrontWindow(direction: GridDirection, showFeedback = false): boolean {
+    if (this._state.settings.isPaused) return false;
+    const ctx = this.resolveFocusedContext();
+    if (!ctx || ctx.window.isResizable === false) return false;
+
+    const bounds = ctx.display.workArea;
+    const primaryTarget =
+      this.resolveSnappedTarget(ctx.window.id, ctx.frame, ctx.display, ctx.spaceID, ctx.layout) ??
+      nearestTarget(ctx.frame, ctx.layout, bounds);
+    const primaryRect = rectForTarget(primaryTarget, ctx.layout, bounds);
+    const desiredNeighborTarget = movedTarget(primaryTarget, direction, ctx.layout, bounds);
+    if (snapTargetsEqual(desiredNeighborTarget, primaryTarget)) return false;
+    const desiredNeighborRect = rectForTarget(desiredNeighborTarget, ctx.layout, bounds);
+
+    const candidates: Array<{ window: ManagedWindowInfo; target: SnapTarget; rect: Rect }> = [];
+    const seenIDs = new Set<string>([ctx.window.id]);
+
+    for (const entry of this.alignedSnappedWindows(
+      ctx.display,
+      ctx.spaceID,
+      ctx.layout,
+      ctx.window.id,
+    )) {
+      if (seenIDs.has(entry.windowID)) continue;
+      seenIDs.add(entry.windowID);
+      const clamped = clampTargetToLayout(ctx.layout, entry.target);
+      if (snapTargetsEqual(clamped, primaryTarget)) continue;
+      const frame = this.adapter.getWindowFrame(entry.windowID);
+      if (!frame) continue;
+      candidates.push({
+        window: { id: entry.windowID, appID: entry.appID, title: entry.appID, frame, isResizable: true },
+        target: clamped,
+        rect: rectForTarget(clamped, ctx.layout, bounds),
+      });
+    }
+
+    for (const visible of this.adapter.getVisibleWindows?.(ctx.display.id) ?? []) {
+      if (seenIDs.has(visible.id)) continue;
+      if (this.isAppExcluded(visible.appID) || visible.isResizable === false) continue;
+      seenIDs.add(visible.id);
+      const frame = this.adapter.getWindowFrame(visible.id) ?? visible.frame;
+      const target = nearestTarget(frame, ctx.layout, bounds);
+      if (snapTargetsEqual(target, primaryTarget)) continue;
+      candidates.push({
+        window: visible,
+        target,
+        rect: rectForTarget(target, ctx.layout, bounds),
+      });
+    }
+
+    const isStrictlyInDirection = (rect: Rect): boolean => {
+      switch (direction) {
+        case "left":
+          return rectMidX(rect) < rectMidX(primaryRect) - 2;
+        case "right":
+          return rectMidX(rect) > rectMidX(primaryRect) + 2;
+        case "up":
+          return rectMidY(rect) < rectMidY(primaryRect) - 2;
+        case "down":
+          return rectMidY(rect) > rectMidY(primaryRect) + 2;
+      }
+    };
+
+    const desiredArea = Math.max(1, desiredNeighborRect.width * desiredNeighborRect.height);
+    let chosen =
+      candidates.find(
+        (c) => snapTargetsEqual(c.target, desiredNeighborTarget) && isStrictlyInDirection(c.rect),
+      ) ??
+      candidates.find((c) => {
+        if (!isStrictlyInDirection(c.rect)) return false;
+        const inter = rectIntersection(c.rect, desiredNeighborRect);
+        return inter !== null && (inter.width * inter.height) / desiredArea >= 0.4;
+      });
+
+    if (!chosen) {
+      let bestScore = Number.POSITIVE_INFINITY;
+      for (const c of candidates) {
+        const beyondEdge =
+          (direction === "left" && rectMidX(c.rect) < rectMinX(primaryRect) + 2) ||
+          (direction === "right" && rectMidX(c.rect) > rectMaxX(primaryRect) - 2) ||
+          (direction === "up" && rectMidY(c.rect) < rectMinY(primaryRect) + 2) ||
+          (direction === "down" && rectMidY(c.rect) > rectMaxY(primaryRect) - 2);
+        if (!beyondEdge) continue;
+        const score = directionalSwapScore(primaryRect, c.rect, direction);
+        if (score < bestScore) {
+          bestScore = score;
+          chosen = c;
+        }
+      }
+    }
+
+    if (!chosen || snapTargetsEqual(chosen.target, primaryTarget)) {
+      if (showFeedback) {
+        this.emitToast(ctx.display, t("No Adjacent Window"), ctx.layout.name);
+      }
+      return false;
+    }
+
+    const movedPrimary = this.snapWindow(
+      ctx.window,
+      chosen.target,
+      ctx.layout,
+      ctx.display,
+      ctx.spaceID,
+    );
+    const movedNeighbor = this.snapWindow(
+      chosen.window,
+      primaryTarget,
+      ctx.layout,
+      ctx.display,
+      ctx.spaceID,
+    );
+    const swapped = movedPrimary || movedNeighbor;
+    if (swapped && showFeedback) {
+      this.emitSnapFeedback(ctx.display, ctx.layout, chosen.target);
+    }
+    return swapped;
   }
 
   snapFrontWindowFullGrid(showFeedback = false): boolean {
@@ -742,29 +1445,23 @@ export class TesserGridController {
     if (getLayoutKind(sourceLayout) === getLayoutKind(destLayout)) {
       destTarget = clampTargetToLayout(destLayout, sourceTarget);
     } else {
-      const srcBounds = sourceDisplay.workArea;
-      const dstBounds = destDisplay.workArea;
-      const normX = srcBounds.width > 0 ? (currentFrame.x - srcBounds.x) / srcBounds.width : 0;
-      const normY = srcBounds.height > 0 ? (currentFrame.y - srcBounds.y) / srcBounds.height : 0;
-      const normW = srcBounds.width > 0 ? currentFrame.width / srcBounds.width : 0.5;
-      const normH = srcBounds.height > 0 ? currentFrame.height / srcBounds.height : 0.5;
-      const projected: Rect = {
-        x: dstBounds.x + normX * dstBounds.width,
-        y: dstBounds.y + normY * dstBounds.height,
-        width: Math.max(1, normW * dstBounds.width),
-        height: Math.max(1, normH * dstBounds.height),
-      };
-      destTarget = nearestTarget(projected, destLayout, dstBounds);
+      const projected = projectFrameBetweenRects(
+        currentFrame,
+        sourceDisplay.workArea,
+        destDisplay.workArea,
+      );
+      destTarget = nearestTarget(projected, destLayout, destDisplay.workArea);
     }
 
     const ok = this.snapWindow(focused, destTarget, destLayout, destDisplay, destSpaceID);
     if (ok && showFeedback) {
-      this.adapter.flashSnapFeedback?.(destDisplay, destLayout, destTarget);
+      this.emitSnapFeedback(destDisplay, destLayout, destTarget);
     }
     return ok;
   }
 
   undoLastSnap(showFeedback = false): boolean {
+    if (this._state.settings.isPaused) return false;
     const focused = this.focusedEligibleWindow();
     if (!focused) return false;
     const previousFrame = this.frameHistory.popLast(focused.id);
@@ -777,7 +1474,7 @@ export class TesserGridController {
         displayForWindowFrame(this.adapter.getDisplays(), previousFrame) ??
         primaryDisplay(this.adapter.getDisplays());
       if (display) {
-        this.adapter.flashToast?.(display, "Restored Window", focused.title || focused.appID);
+        this.emitToast(display, t("Restored Window"), focused.title || focused.appID);
       }
     }
     return restored;
@@ -786,14 +1483,26 @@ export class TesserGridController {
   // MARK: - Layout & Settings Mutations
 
   cycleNextLayout(showFeedback = false): void {
-    if (this._isGridEditorOpen || this._state.layouts.length === 0) return;
+    this.cycleLayout(1, showFeedback);
+  }
+
+  cyclePreviousLayout(showFeedback = false): void {
+    this.cycleLayout(-1, showFeedback);
+  }
+
+  cycleLayout(step: number, showFeedback = false): void {
+    if (this._state.settings.isPaused || this._isGridEditorOpen || this._state.layouts.length === 0) {
+      return;
+    }
     const targetDisplay = this.resolveActiveDisplay();
     if (!targetDisplay) return;
     const activeWorkspace = this.adapter.getActiveWorkspace(targetDisplay.id);
     const spaceID = activeWorkspace?.id ?? null;
     const current = resolveLayoutForWorkspace(this._state, targetDisplay.id, spaceID);
     const idx = this._state.layouts.findIndex((l) => l.id === current.id);
-    const nextLayout = this._state.layouts[(Math.max(0, idx) + 1) % this._state.layouts.length]!;
+    const count = this._state.layouts.length;
+    const nextIdx = (((Math.max(0, idx) + step) % count) + count) % count;
+    const nextLayout = this._state.layouts[nextIdx]!;
 
     this.selectLayout(nextLayout.id, targetDisplay.id, spaceID);
 
@@ -803,8 +1512,35 @@ export class TesserGridController {
       const summary = isMosaicLayout(nextLayout)
         ? `Dynamic Mosaic • ${getLayoutSummaryLabel(nextLayout)}`
         : `${getRowCount(nextLayout)} rows × ${getColumnCount(nextLayout)} columns`;
-      this.adapter.flashToast?.(targetDisplay, nextLayout.name, `${spacePrefix}${summary}`);
+      this.emitToast(targetDisplay, nextLayout.name, `${spacePrefix}${summary}`);
     }
+  }
+
+  togglePause(showFeedback = false): boolean {
+    const nextPaused = !this._state.settings.isPaused;
+    if (nextPaused) {
+      this.cancelDrag();
+      this.dismissQuickSnapOverlay();
+    }
+    this._state = {
+      ...this._state,
+      settings: { ...this._state.settings, isPaused: nextPaused },
+    };
+    this.adapter.persistState(this._state);
+
+    if (showFeedback) {
+      const display = this.resolveActiveDisplay();
+      if (display) {
+        this.emitToast(
+          display,
+          nextPaused ? t("TesserGrid Paused") : t("TesserGrid Resumed"),
+          nextPaused
+            ? t("Drag-to-snap, rules, and shortcuts suspended")
+            : t("Window snapping and shortcuts active"),
+        );
+      }
+    }
+    return nextPaused;
   }
 
   toggleLockGridLayout(showFeedback = false): boolean {
@@ -818,16 +1554,41 @@ export class TesserGridController {
     if (showFeedback) {
       const display = this.resolveActiveDisplay();
       if (display) {
-        this.adapter.flashToast?.(
+        this.emitToast(
           display,
-          nextLocked ? "Grid Layout Locked" : "Grid Layout Unlocked",
+          nextLocked ? t("Grid Layout Locked") : t("Grid Layout Unlocked"),
           nextLocked
-            ? "Dividers protected from accidental resize"
-            : "Linked window resizing resumed",
+            ? t("Dividers protected from accidental resize")
+            : t("Linked window resizing resumed"),
         );
       }
     }
     return nextLocked;
+  }
+
+  /** Realigns all tracked snapped windows on connected displays when display geometry changes. */
+  realignAllDisplays(): void {
+    if (this._state.settings.isPaused || !this._state.settings.autoRealignOnDisplayChange) {
+      return;
+    }
+    for (const display of this.adapter.getDisplays()) {
+      const spaceID = this.adapter.getActiveWorkspace(display.id)?.id ?? null;
+      const layout = resolveLayoutForWorkspace(this._state, display.id, spaceID);
+      for (const entry of Array.from(this.snappedWindows.values())) {
+        if (entry.displayID !== display.id) continue;
+        if (spaceID && entry.spaceID && entry.spaceID !== spaceID) continue;
+        if (this.isAppExcluded(entry.appID)) continue;
+        const liveFrame = this.adapter.getWindowFrame(entry.windowID);
+        if (!liveFrame) {
+          this.snappedWindows.delete(entry.windowID);
+          continue;
+        }
+        const clamped = clampTargetToLayout(layout, entry.target);
+        const targetFrame = rectForTarget(clamped, layout, display.workArea);
+        this.adapter.setWindowFrame(entry.windowID, targetFrame, display.workArea);
+        this.recordSnappedEntry({ ...entry, spaceID: spaceID ?? entry.spaceID, target: clamped });
+      }
+    }
   }
 
   selectLayout(layoutID: string, displayID?: string, spaceID?: string | null): boolean {
@@ -978,17 +1739,27 @@ export class TesserGridController {
 
   // MARK: - Interactive Drag-to-Snap Session Engine
 
-  beginMoveDrag(window: ManagedWindowInfo): boolean {
+  beginMoveDrag(window: ManagedWindowInfo, nowMs: number = Date.now()): boolean {
     this.cancelDrag();
-    if (!this._state.settings.enableDragToSnap || this.isAppExcluded(window.appID)) {
+    const settings = this._state.settings;
+    if (settings.isPaused || this.isAppExcluded(window.appID)) {
+      return false;
+    }
+    if (
+      !settings.enableDragToSnap &&
+      !(settings.restoreSizeOnUnsnap && this.snappedWindows.has(window.id))
+    ) {
       return false;
     }
     const initialFrame = this.adapter.getWindowFrame(window.id) ?? window.frame;
     this.moveDrag = {
       window,
       initialFrame,
+      startedAtMs: nowMs,
       isOverlayShowing: false,
       isCancelled: false,
+      isEdgeOverlayTriggered: false,
+      edgeSnapDirection: null,
       activeDisplay: null,
       activeTarget: null,
       sweepAnchorTarget: null,
@@ -996,12 +1767,16 @@ export class TesserGridController {
     return true;
   }
 
-  updateMoveDrag(pointer: Point, modifiers: ModifierState): void {
+  updateMoveDrag(
+    pointer: Point,
+    modifiers: ModifierState,
+    nowMs: number = Date.now(),
+  ): void {
     const session = this.moveDrag;
     if (!session || session.isCancelled) return;
 
     const settings = this._state.settings;
-    if (!settings.enableDragToSnap || !isTriggerModifierActive(settings.dragTrigger, modifiers)) {
+    if (settings.isPaused || !settings.enableDragToSnap) {
       if (session.isOverlayShowing) {
         this.adapter.hideOverlay?.();
         session.isOverlayShowing = false;
@@ -1015,6 +1790,50 @@ export class TesserGridController {
     const display = displayContainingPoint(displays, pointer) ?? primaryDisplay(displays);
     if (!display) return;
 
+    const modifierTriggerActive = isTriggerModifierActive(settings.dragTrigger, modifiers);
+
+    // Optional activation delay when dragTrigger == "none" so quick micro-drags don't flash the overlay
+    if (
+      modifierTriggerActive &&
+      settings.dragTrigger === "none" &&
+      settings.dragActivationDelayMs > 0 &&
+      !session.isOverlayShowing &&
+      nowMs - session.startedAtMs < settings.dragActivationDelayMs
+    ) {
+      return;
+    }
+
+    // Optional Drag-to-Edge Snapping when modifier trigger is not held
+    let edgeTriggeredMode = false;
+    let activeEdgeDirection: GridDirection | null = null;
+    if (!modifierTriggerActive && settings.enableEdgeSnapping) {
+      const edgeMargin = 8;
+      const bounds = display.workArea;
+      if (pointer.y <= bounds.y + edgeMargin) {
+        session.isEdgeOverlayTriggered = true;
+      }
+      if (session.isEdgeOverlayTriggered) {
+        edgeTriggeredMode = true;
+      } else if (pointer.x <= bounds.x + edgeMargin) {
+        activeEdgeDirection = "left";
+      } else if (pointer.x >= bounds.x + bounds.width - edgeMargin) {
+        activeEdgeDirection = "right";
+      }
+    } else if (modifierTriggerActive) {
+      session.isEdgeOverlayTriggered = false;
+    }
+    session.edgeSnapDirection = activeEdgeDirection;
+
+    if (!modifierTriggerActive && !edgeTriggeredMode && !activeEdgeDirection) {
+      if (session.isOverlayShowing) {
+        this.adapter.hideOverlay?.();
+        session.isOverlayShowing = false;
+        session.activeTarget = null;
+        session.sweepAnchorTarget = null;
+      }
+      return;
+    }
+
     const workspace = this.adapter.getActiveWorkspace(display.id);
     const layout = resolveLayoutForWorkspace(this._state, display.id, workspace?.id ?? null);
     if (session.activeDisplay?.id !== display.id) {
@@ -1023,10 +1842,14 @@ export class TesserGridController {
     }
 
     const sweep = resolveSecondarySweepModifier(settings.dragTrigger, settings.sweepModifier);
-    const isSweeping = isModifierPressed(sweep.modifier, modifiers);
+    const isSweeping =
+      (modifierTriggerActive || edgeTriggeredMode) && isModifierPressed(sweep.modifier, modifiers);
 
     let resolvedTarget: SnapTarget | null = null;
-    if (isSweeping) {
+    if (activeEdgeDirection) {
+      session.sweepAnchorTarget = null;
+      resolvedTarget = halfTarget(activeEdgeDirection, layout, display.workArea);
+    } else if (isSweeping) {
       const singleTile = hitTestTarget(pointer, layout, display.workArea, 0, true);
       if (!session.sweepAnchorTarget) {
         session.sweepAnchorTarget = session.activeTarget ?? singleTile;
@@ -1059,36 +1882,78 @@ export class TesserGridController {
         layout,
         highlightedTarget: resolvedTarget,
         isSweepSpanning: isSweeping,
-        triggerModifier: settings.dragTrigger,
+        triggerModifier:
+          edgeTriggeredMode || activeEdgeDirection ? "none" : settings.dragTrigger,
         sweepModifierLabel: sweep.label,
         workspaceName: this.activeWorkspaceDisplayName(display.id),
         isGridLocked: settings.lockGridLayout,
+        overlayOpacity: settings.overlayOpacity,
       });
     }
   }
 
-  endMoveDrag(modifiers: ModifierState): boolean {
+  /**
+   * Cancels an active snap overlay (e.g. Esc / right-click) while keeping the drag session alive
+   * until drop so stale snapped state is cleared without triggering an unsnap resize.
+   */
+  cancelActiveDragOverlay(): void {
+    const session = this.moveDrag;
+    if (!session) return;
+    session.isCancelled = true;
+    session.isOverlayShowing = false;
+    session.activeTarget = null;
+    session.sweepAnchorTarget = null;
+    session.isEdgeOverlayTriggered = false;
+    session.edgeSnapDirection = null;
+    this.adapter.hideOverlay?.();
+  }
+
+  endMoveDrag(modifiers: ModifierState, pointer?: Point): boolean {
     const session = this.moveDrag;
     this.moveDrag = null;
     this.adapter.hideOverlay?.();
 
-    if (!session || session.isCancelled || !session.isOverlayShowing) return false;
+    if (!session) return false;
     const settings = this._state.settings;
-    if (!settings.enableDragToSnap || !isTriggerModifierActive(settings.dragTrigger, modifiers)) {
-      return false;
-    }
-    if (!session.activeDisplay || !session.activeTarget) return false;
+    const canCommitSnap =
+      !settings.isPaused &&
+      settings.enableDragToSnap &&
+      !session.isCancelled &&
+      session.isOverlayShowing &&
+      (isTriggerModifierActive(settings.dragTrigger, modifiers) ||
+        session.isEdgeOverlayTriggered ||
+        session.edgeSnapDirection !== null) &&
+      session.activeDisplay !== null &&
+      session.activeTarget !== null;
 
-    const spaceID = this.adapter.getActiveWorkspace(session.activeDisplay.id)?.id ?? null;
-    const layout = resolveLayoutForWorkspace(this._state, session.activeDisplay.id, spaceID);
-    return this.snapWindow(
-      session.window,
-      session.activeTarget,
-      layout,
-      session.activeDisplay,
-      spaceID,
-      session.initialFrame,
-    );
+    if (canCommitSnap) {
+      const spaceID = this.adapter.getActiveWorkspace(session.activeDisplay!.id)?.id ?? null;
+      const layout = resolveLayoutForWorkspace(this._state, session.activeDisplay!.id, spaceID);
+      return this.snapWindow(
+        session.window,
+        session.activeTarget!,
+        layout,
+        session.activeDisplay!,
+        spaceID,
+        session.initialFrame,
+      );
+    }
+
+    // Normal drag away from a snapped tile (unsnap): restore original pre-snap size unless cancelled via Esc
+    const existing = this.snappedWindows.get(session.window.id);
+    if (existing) {
+      this.snappedWindows.delete(session.window.id);
+      if (
+        !session.isCancelled &&
+        !settings.isPaused &&
+        settings.restoreSizeOnUnsnap &&
+        existing.originalSize &&
+        session.window.isResizable !== false
+      ) {
+        this.restoreSizeOnUnsnap(session.window, existing.originalSize, pointer);
+      }
+    }
+    return false;
   }
 
   cancelDrag(): void {
@@ -1106,6 +1971,7 @@ export class TesserGridController {
     this.resizeDrag = null;
     const settings = this._state.settings;
     if (
+      settings.isPaused ||
       !settings.enableLinkedWindowResizing ||
       settings.lockGridLayout ||
       this.isAppExcluded(window.appID) ||
@@ -1276,17 +2142,96 @@ export class TesserGridController {
     return { window, frame, display, spaceID, layout };
   }
 
+  private emitSnapFeedback(display: DisplayInfo, layout: GridLayout, target: SnapTarget): void {
+    if (!this._state.settings.showVisualFeedback) return;
+    this.adapter.flashSnapFeedback?.(display, layout, target);
+  }
+
+  private emitToast(display: DisplayInfo, title: string, subtitle: string): void {
+    if (!this._state.settings.showVisualFeedback) return;
+    this.adapter.flashToast?.(display, title, subtitle);
+  }
+
+  private recordSnappedEntry(entry: SnappedWindowEntry): void {
+    if (this.snappedWindows.has(entry.windowID)) {
+      this.snappedWindows.delete(entry.windowID);
+    }
+    this.snappedWindows.set(entry.windowID, entry);
+    if (this.snappedWindows.size > MAX_SNAPPED_WINDOW_ENTRIES) {
+      const oldestKey = this.snappedWindows.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.snappedWindows.delete(oldestKey);
+      }
+    }
+  }
+
+  private recordRuleAppliedWindow(windowID: string): void {
+    this.ruleAppliedWindowIDs.add(windowID);
+    if (this.ruleAppliedWindowIDs.size > MAX_RULE_APPLIED_WINDOW_IDS) {
+      const oldestKey = this.ruleAppliedWindowIDs.values().next().value;
+      if (oldestKey !== undefined) {
+        this.ruleAppliedWindowIDs.delete(oldestKey);
+      }
+    }
+  }
+
+  private restoreSizeOnUnsnap(
+    window: ManagedWindowInfo,
+    originalSize: Size,
+    pointer?: Point,
+  ): boolean {
+    const liveFrame = this.adapter.getWindowFrame(window.id) ?? window.frame;
+    const displays = this.adapter.getDisplays();
+    const dropDisplay =
+      (pointer ? displayContainingPoint(displays, pointer) : null) ??
+      displayForWindowFrame(displays, liveFrame) ??
+      primaryDisplay(displays);
+
+    const bounds = dropDisplay?.workArea;
+    const restoredWidth = bounds
+      ? Math.min(originalSize.width, Math.max(1, bounds.width))
+      : originalSize.width;
+    const restoredHeight = bounds
+      ? Math.min(originalSize.height, Math.max(1, bounds.height))
+      : originalSize.height;
+
+    const sizeDiffers =
+      Math.abs(liveFrame.width - restoredWidth) > 4 ||
+      Math.abs(liveFrame.height - restoredHeight) > 4;
+    if (!sizeDiffers) return false;
+
+    const ptrX = pointer?.x ?? rectMidX(liveFrame);
+    const fractionX =
+      liveFrame.width > 1
+        ? Math.min(Math.max((ptrX - liveFrame.x) / liveFrame.width, 0.1), 0.9)
+        : 0.5;
+    let newX = roundCoord(ptrX - fractionX * restoredWidth);
+    let newY = roundCoord(liveFrame.y);
+
+    if (bounds) {
+      newX = Math.min(Math.max(newX, bounds.x), Math.max(bounds.x, bounds.x + bounds.width - restoredWidth));
+      newY = Math.min(Math.max(newY, bounds.y), Math.max(bounds.y, bounds.y + bounds.height - restoredHeight));
+    }
+
+    return this.adapter.setWindowFrame(
+      window.id,
+      { x: newX, y: newY, width: roundCoord(restoredWidth), height: roundCoord(restoredHeight) },
+      bounds,
+    );
+  }
+
   private transformFrontWindowTarget(
     showFeedback: boolean,
     transform: (target: SnapTarget, layout: GridLayout, bounds: Rect) => SnapTarget,
   ): boolean {
+    if (this._state.settings.isPaused) return false;
     const ctx = this.resolveFocusedContext();
     if (!ctx) return false;
     const currentTarget = nearestTarget(ctx.frame, ctx.layout, ctx.display.workArea);
     const nextTarget = transform(currentTarget, ctx.layout, ctx.display.workArea);
     const ok = this.snapWindow(ctx.window, nextTarget, ctx.layout, ctx.display, ctx.spaceID);
     if (ok && showFeedback) {
-      this.adapter.flashSnapFeedback?.(ctx.display, ctx.layout, nextTarget);
+      this.emitSnapFeedback(ctx.display, ctx.layout, nextTarget);
     }
     return ok;
   }
@@ -1369,7 +2314,7 @@ export class TesserGridController {
           : clampTargetToLayout(updatedLayout, entry.target);
       const targetFrame = rectForTarget(mappedTarget, updatedLayout, display.workArea);
       this.adapter.setWindowFrame(entry.windowID, targetFrame, display.workArea);
-      this.snappedWindows.set(entry.windowID, {
+      this.recordSnappedEntry({
         ...entry,
         spaceID: spaceID ?? entry.spaceID,
         target: mappedTarget,

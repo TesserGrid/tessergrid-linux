@@ -24,7 +24,7 @@ export const RECOMMENDED_WORKSPACE_SYMBOLS: readonly string[] = [
 
 /**
  * A user-defined named App Workspace (e.g. "Work", "Comms", "Personal") pairing a name,
- * icon symbol, optional grid layout, optional assigned apps, focus mode, and global shortcut.
+ * icon symbol, optional grid layout, optional assigned apps, focus mode, and global shortcuts.
  */
 export interface LogicalWorkspace {
   readonly id: string;
@@ -38,6 +38,8 @@ export interface LogicalWorkspace {
   readonly hideOtherApps: boolean;
   /** Optional global keyboard shortcut (e.g., `Alt+W`) to switch straight to this workspace. */
   readonly shortcut: ShortcutBinding | null;
+  /** Optional global keyboard shortcut (e.g., `Shift+Alt+W`) to send the focused window's app into this workspace. */
+  readonly moveWindowShortcut: ShortcutBinding | null;
 }
 
 export interface CreateLogicalWorkspaceInput {
@@ -48,6 +50,7 @@ export interface CreateLogicalWorkspaceInput {
   readonly assignedAppIdentifiers?: readonly string[];
   readonly hideOtherApps?: boolean;
   readonly shortcut?: ShortcutBinding | null;
+  readonly moveWindowShortcut?: ShortcutBinding | null;
 }
 
 export function normalizeAppIdentifierList(raw: readonly string[]): string[] {
@@ -74,6 +77,12 @@ export function createLogicalWorkspace(
     input.shortcut && hasAnyModifier(input.shortcut.modifiers) && input.shortcut.key.trim().length > 0
       ? input.shortcut
       : null;
+  const moveWindowShortcut =
+    input.moveWindowShortcut &&
+    hasAnyModifier(input.moveWindowShortcut.modifiers) &&
+    input.moveWindowShortcut.key.trim().length > 0
+      ? input.moveWindowShortcut
+      : null;
 
   return {
     id: input.id && input.id.trim().length > 0 ? input.id.trim() : generateUUID(),
@@ -83,6 +92,7 @@ export function createLogicalWorkspace(
     assignedAppIdentifiers: normalizeAppIdentifierList(input.assignedAppIdentifiers ?? []),
     hideOtherApps: input.hideOtherApps ?? true,
     shortcut,
+    moveWindowShortcut,
   };
 }
 
@@ -109,6 +119,10 @@ export function decodeLogicalWorkspace(raw: unknown): LogicalWorkspace | null {
     obj.shortcut !== undefined && obj.shortcut !== null
       ? decodeShortcutBinding(obj.shortcut)
       : null;
+  const moveWindowShortcut =
+    obj.moveWindowShortcut !== undefined && obj.moveWindowShortcut !== null
+      ? decodeShortcutBinding(obj.moveWindowShortcut)
+      : null;
 
   return createLogicalWorkspace({
     id: typeof obj.id === "string" && obj.id.trim().length > 0 ? obj.id : generateUUID(),
@@ -118,5 +132,6 @@ export function decodeLogicalWorkspace(raw: unknown): LogicalWorkspace | null {
     assignedAppIdentifiers,
     hideOtherApps: typeof obj.hideOtherApps === "boolean" ? obj.hideOtherApps : true,
     shortcut,
+    moveWindowShortcut,
   });
 }

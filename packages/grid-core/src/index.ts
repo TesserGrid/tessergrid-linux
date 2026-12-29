@@ -1,4 +1,5 @@
 export * from "./utils/uuid.js";
+export * from "./i18n/localization.js";
 export * from "./geometry/rect.js";
 export * from "./models/cellSpan.js";
 export * from "./models/splitNode.js";
@@ -6,6 +7,7 @@ export * from "./models/gridTile.js";
 export * from "./models/gridLayout.js";
 export * from "./models/shortcutBinding.js";
 export * from "./models/logicalWorkspace.js";
+export * from "./models/windowRule.js";
 export * from "./models/appSettings.js";
 export * from "./models/windowFrameHistory.js";
 export * from "./models/semanticVersion.js";

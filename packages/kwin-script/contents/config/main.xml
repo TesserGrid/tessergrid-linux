@@ -28,6 +28,33 @@
     <entry name="lockGridLayout" type="Bool">
       <default>false</default>
     </entry>
+    <entry name="isPaused" type="Bool">
+      <default>false</default>
+    </entry>
+    <entry name="restoreSizeOnUnsnap" type="Bool">
+      <default>true</default>
+    </entry>
+    <entry name="enableEdgeSnapping" type="Bool">
+      <default>false</default>
+    </entry>
+    <entry name="dragActivationDelayMs" type="Int">
+      <default>0</default>
+    </entry>
+    <entry name="showVisualFeedback" type="Bool">
+      <default>true</default>
+    </entry>
+    <entry name="overlayOpacity" type="Int">
+      <default>100</default>
+    </entry>
+    <entry name="autoRealignOnDisplayChange" type="Bool">
+      <default>true</default>
+    </entry>
+    <entry name="followWindowToDesktop" type="Bool">
+      <default>true</default>
+    </entry>
+    <entry name="realignWindowOnDesktopMove" type="Bool">
+      <default>true</default>
+    </entry>
     <entry name="showWorkspaceNameInMenuBar" type="Bool">
       <default>false</default>
     </entry>
@@ -38,6 +65,9 @@
       <default></default>
     </entry>
     <entry name="logicalWorkspacesJson" type="String">
+      <default></default>
+    </entry>
+    <entry name="windowRulesJson" type="String">
       <default></default>
     </entry>
   </group>

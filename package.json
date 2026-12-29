@@ -1,6 +1,6 @@
 {
   "name": "tessergrid-linux",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "private": true,
   "description": "TesserGrid for Linux — customizable regular and dynamic mosaic window tiling for GNOME, KDE Plasma 6, and X11.",
   "license": "GPL-3.0-only",

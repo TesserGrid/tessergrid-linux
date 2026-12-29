@@ -232,8 +232,30 @@ describe("Pass 2: TesserGridController Stateful Runtime", () => {
     expect(controller.state.settings.lockGridLayout).toBe(false);
     expect(env.toasts.at(-1)?.title).toBe("Grid Layout Unlocked");
 
-    // Verify all 19 shortcut actions were exercised
-    expect(exercised.size).toBe(19);
+    // New v0.2.2 actions: Desktop moves, Swaps, Halves, Quarters, Center, Quick Snap, Tile All, Cycle Prev, Pause
+    run("moveToNextDesktop");
+    run("moveToPreviousDesktop");
+    run("swapLeft");
+    run("swapRight");
+    run("swapUp");
+    run("swapDown");
+    run("snapLeftHalf");
+    run("snapRightHalf");
+    run("snapTopHalf");
+    run("snapBottomHalf");
+    run("snapTopLeftQuarter");
+    run("snapTopRightQuarter");
+    run("snapBottomLeftQuarter");
+    run("snapBottomRightQuarter");
+    run("centerWindow");
+    run("quickSnapOverlay");
+    run("tileAllWindows");
+    run("cyclePreviousLayout");
+    run("togglePause");
+    run("togglePause"); // Resume
+
+    // Verify all 38 shortcut actions were exercised
+    expect(exercised.size).toBe(ALL_SHORTCUT_ACTIONS.length);
     for (const action of ALL_SHORTCUT_ACTIONS) {
       expect(exercised.has(action)).toBe(true);
     }

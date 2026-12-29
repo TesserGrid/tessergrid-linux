@@ -200,16 +200,40 @@ describe("WorkspaceState, Persistence & Cross-Platform macOS Parity", () => {
 
   it("supports ShortcutBinding formatting, WindowFrameHistory, and SemanticVersion", () => {
     const defaults = defaultLinuxShortcuts();
-    for (const action of ALL_SHORTCUT_ACTIONS) {
+    const requiredDefaults = [
+      "moveLeft",
+      "moveRight",
+      "moveUp",
+      "moveDown",
+      "moveToNextDisplay",
+      "moveToPreviousDisplay",
+      "expandLeft",
+      "expandRight",
+      "expandUp",
+      "expandDown",
+      "shrinkLeft",
+      "shrinkRight",
+      "shrinkUp",
+      "shrinkDown",
+      "centerWindow",
+      "quickSnapOverlay",
+      "snapFullGrid",
+      "undoLastSnap",
+      "toggleGridEditor",
+      "cycleNextLayout",
+      "cyclePreviousLayout",
+      "toggleLockGridLayout",
+    ] as const;
+    for (const action of requiredDefaults) {
       expect(defaults[action]).toBeDefined();
     }
-    expect(toGtkAccelerator(defaults.moveLeft)).toBe("<Control><Super>Left");
-    expect(toKdeShortcut(defaults.moveLeft)).toBe("Ctrl+Meta+Left");
-    expect(formatShortcutDisplay(defaults.moveLeft)).toBe("Ctrl+Super+←");
+    expect(toGtkAccelerator(defaults.moveLeft!)).toBe("<Control><Super>Left");
+    expect(toKdeShortcut(defaults.moveLeft!)).toBe("Ctrl+Meta+Left");
+    expect(formatShortcutDisplay(defaults.moveLeft!)).toBe("Ctrl+Super+←");
     expect(parseGtkAccelerator("<Alt><Super>Page_Down")).toEqual(
       defaults.moveToNextDisplay,
     );
-    expect(toKdeShortcut(defaults.moveToNextDisplay)).toBe("Alt+Meta+PgDown");
+    expect(toKdeShortcut(defaults.moveToNextDisplay!)).toBe("Alt+Meta+PgDown");
 
     const legacy = decodeAppSettings({
       dragTrigger: "command",

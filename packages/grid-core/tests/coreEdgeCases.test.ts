@@ -681,8 +681,8 @@ describe("Pass 1: WindowFrameHistory, ShortcutCatalog, ModifierLabels, DisplayHe
     expect(minHist.trackedWindowCount).toBe(0);
   });
 
-  it("ShortcutCatalog covers all 19 actions with zero default self-conflicts and full formatting/parsing", () => {
-    expect(ALL_SHORTCUT_ACTIONS).toHaveLength(19);
+  it("ShortcutCatalog covers all 38 actions with zero default self-conflicts and full formatting/parsing", () => {
+    expect(ALL_SHORTCUT_ACTIONS).toHaveLength(38);
     const defaults = defaultLinuxShortcuts();
     expect(findShortcutConflicts(defaults).size).toBe(0);
 
@@ -693,9 +693,12 @@ describe("Pass 1: WindowFrameHistory, ShortcutCatalog, ModifierLabels, DisplayHe
       expect(meta.schemaKey).toMatch(/^[a-z-]+$/);
       expect(SHORTCUT_CATEGORY_LABELS[meta.category]).toBeTruthy();
 
-      const gtk = toGtkAccelerator(defaults[action]);
-      const reparsed = parseGtkAccelerator(gtk);
-      expect(shortcutBindingsEqual(reparsed ?? undefined, defaults[action])).toBe(true);
+      const binding = defaults[action];
+      if (binding) {
+        const gtk = toGtkAccelerator(binding);
+        const reparsed = parseGtkAccelerator(gtk);
+        expect(shortcutBindingsEqual(reparsed ?? undefined, binding)).toBe(true);
+      }
     }
 
     expect(hasAnyModifier(createShortcutModifiers())).toBe(false);

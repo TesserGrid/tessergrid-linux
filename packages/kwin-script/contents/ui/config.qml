@@ -13,13 +13,23 @@ ColumnLayout {
     property alias cfg_dividerSpanThreshold: thresholdSpin.value
     property alias cfg_enableLinkedWindowResizing: linkedResizeCheck.checked
     property alias cfg_lockGridLayout: lockGridCheck.checked
+    property alias cfg_isPaused: pauseCheck.checked
+    property alias cfg_restoreSizeOnUnsnap: unsnapCheck.checked
+    property alias cfg_enableEdgeSnapping: edgeSnapCheck.checked
+    property alias cfg_dragActivationDelayMs: delaySpin.value
+    property alias cfg_showVisualFeedback: visualFeedbackCheck.checked
+    property alias cfg_overlayOpacity: opacitySpin.value
+    property alias cfg_autoRealignOnDisplayChange: autoRealignCheck.checked
+    property alias cfg_followWindowToDesktop: followDesktopCheck.checked
+    property alias cfg_realignWindowOnDesktopMove: realignDesktopCheck.checked
     property alias cfg_showWorkspaceNameInMenuBar: showWorkspaceCheck.checked
     property alias cfg_excludedAppIdentifiers: excludedField.text
     property alias cfg_spaceNamesJson: spaceNamesField.text
     property alias cfg_logicalWorkspacesJson: logicalWorkspacesField.text
+    property alias cfg_windowRulesJson: windowRulesField.text
 
     property bool updateBusy: false
-    property string currentVersion: "0.2.0"
+    property string currentVersion: "0.2.2"
     property string updateStatusText: ""
     property string availableTag: ""
     property string availableDownloadUrl: ""
@@ -66,6 +76,11 @@ ColumnLayout {
                 opacity: 0.85
             }
         }
+    }
+
+    CheckBox {
+        id: pauseCheck
+        text: "Pause TesserGrid (suspend drag-to-snap, rules, and shortcuts)"
     }
 
     CheckBox {
@@ -138,6 +153,53 @@ ColumnLayout {
         ToolTip.text: "Blocks window resizes and drags from altering grid dividers outside the Grid Editor."
     }
 
+    CheckBox {
+        id: unsnapCheck
+        text: "Restore Original Window Size on Drag (Unsnap)"
+    }
+
+    CheckBox {
+        id: edgeSnapCheck
+        text: "Drag-to-Edge Snapping (top = grid, sides = halves)"
+    }
+
+    RowLayout {
+        Label { text: "Overlay Activation Delay (ms):" }
+        SpinBox {
+            id: delaySpin
+            from: 0
+            to: 500
+            stepSize: 25
+        }
+        Label { text: "Overlay Opacity (%):" }
+        SpinBox {
+            id: opacitySpin
+            from: 40
+            to: 100
+            stepSize: 5
+        }
+    }
+
+    CheckBox {
+        id: visualFeedbackCheck
+        text: "Show Snap Flash & Toast HUD Feedback"
+    }
+
+    CheckBox {
+        id: autoRealignCheck
+        text: "Auto-Realign Snapped Windows on Display Changes"
+    }
+
+    CheckBox {
+        id: followDesktopCheck
+        text: "Follow Window When Moving to Another Desktop"
+    }
+
+    CheckBox {
+        id: realignDesktopCheck
+        text: "Re-snap Window to Destination Desktop's Grid"
+    }
+
     Label {
         visible: lockGridCheck.checked
         text: "Grid dividers are locked. Drag-to-snap and sweeping continue to work, while linked window resizing is paused."
@@ -194,6 +256,17 @@ ColumnLayout {
             }
             ToolTip.visible: hovered
             ToolTip.text: "Populate starter Work and Comms App Workspaces"
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        Label { text: "App Auto-Snap Rules (JSON):" }
+        TextField {
+            id: windowRulesField
+            Layout.fillWidth: true
+            placeholderText: "[{\"appIdentifier\":\"konsole\",\"tileIndex\":1,\"isEnabled\":true}]"
+            Accessible.name: "Per-App Auto-Snap Rules JSON"
         }
     }
 
@@ -294,7 +367,8 @@ ColumnLayout {
                     var name = String(assets[i].name || "")
                     var url = String(assets[i].browser_download_url || "")
                     if (name.endsWith("-kwin6.kwinscript") &&
-                        url.indexOf("https://github.com/TesserGrid/tessergrid-linux/releases/download/") === 0) {
+                        url.indexOf("https://github.com/TesserGrid/tessergrid-linux/releases/download/") === 0 &&
+                        url.indexOf("..") === -1) {
                         downloadUrl = url
                         break
                     }
@@ -332,6 +406,7 @@ ColumnLayout {
         }
 
         onReset: {
+            pauseCheck.checked = false
             enableDragCheck.checked = true
             triggerCombo.currentIndex = 0
             sweepCombo.currentIndex = 0
@@ -339,6 +414,14 @@ ColumnLayout {
             thresholdSpin.value = 24
             linkedResizeCheck.checked = true
             lockGridCheck.checked = false
+            unsnapCheck.checked = true
+            edgeSnapCheck.checked = false
+            delaySpin.value = 0
+            visualFeedbackCheck.checked = true
+            opacitySpin.value = 100
+            autoRealignCheck.checked = true
+            followDesktopCheck.checked = true
+            realignDesktopCheck.checked = true
             showWorkspaceCheck.checked = false
             excludedField.text = ""
             close()

@@ -1,4 +1,4 @@
-/** Global keyboard shortcut actions supported by TesserGrid (1:1 parity with tessergrid-macos). */
+/** Global keyboard shortcut actions supported by TesserGrid (1:1 parity with tessergrid-macos v0.2.2). */
 export type ShortcutAction =
   | "moveLeft"
   | "moveRight"
@@ -6,6 +6,12 @@ export type ShortcutAction =
   | "moveDown"
   | "moveToNextDisplay"
   | "moveToPreviousDisplay"
+  | "moveToNextDesktop"
+  | "moveToPreviousDesktop"
+  | "swapLeft"
+  | "swapRight"
+  | "swapUp"
+  | "swapDown"
   | "expandLeft"
   | "expandRight"
   | "expandUp"
@@ -14,11 +20,24 @@ export type ShortcutAction =
   | "shrinkRight"
   | "shrinkUp"
   | "shrinkDown"
+  | "snapLeftHalf"
+  | "snapRightHalf"
+  | "snapTopHalf"
+  | "snapBottomHalf"
+  | "snapTopLeftQuarter"
+  | "snapTopRightQuarter"
+  | "snapBottomLeftQuarter"
+  | "snapBottomRightQuarter"
+  | "centerWindow"
+  | "quickSnapOverlay"
+  | "tileAllWindows"
   | "snapFullGrid"
   | "undoLastSnap"
   | "toggleGridEditor"
   | "cycleNextLayout"
-  | "toggleLockGridLayout";
+  | "cyclePreviousLayout"
+  | "toggleLockGridLayout"
+  | "togglePause";
 
 export const ALL_SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   "moveLeft",
@@ -27,6 +46,12 @@ export const ALL_SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   "moveDown",
   "moveToNextDisplay",
   "moveToPreviousDisplay",
+  "moveToNextDesktop",
+  "moveToPreviousDesktop",
+  "swapLeft",
+  "swapRight",
+  "swapUp",
+  "swapDown",
   "expandLeft",
   "expandRight",
   "expandUp",
@@ -35,19 +60,41 @@ export const ALL_SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   "shrinkRight",
   "shrinkUp",
   "shrinkDown",
+  "snapLeftHalf",
+  "snapRightHalf",
+  "snapTopHalf",
+  "snapBottomHalf",
+  "snapTopLeftQuarter",
+  "snapTopRightQuarter",
+  "snapBottomLeftQuarter",
+  "snapBottomRightQuarter",
+  "centerWindow",
+  "quickSnapOverlay",
+  "tileAllWindows",
   "snapFullGrid",
   "undoLastSnap",
   "toggleGridEditor",
   "cycleNextLayout",
+  "cyclePreviousLayout",
   "toggleLockGridLayout",
+  "togglePause",
 ];
 
-export type ShortcutCategory = "move" | "expand" | "shrink" | "workspace";
+export type ShortcutCategory = "move" | "expand" | "shrink" | "quickSnap" | "workspace";
+
+export const ALL_SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = [
+  "move",
+  "expand",
+  "shrink",
+  "quickSnap",
+  "workspace",
+];
 
 export const SHORTCUT_CATEGORY_LABELS: Record<ShortcutCategory, string> = {
   move: "Move Window",
   expand: "Expand Span",
   shrink: "Shrink Span",
+  quickSnap: "Quick Snap",
   workspace: "Workspace & Editor",
 };
 
@@ -66,6 +113,12 @@ export const SHORTCUT_ACTION_METADATA: Record<ShortcutAction, ShortcutActionMeta
   moveDown: { action: "moveDown", title: "Move Window Down", category: "move", schemaKey: "move-down" },
   moveToNextDisplay: { action: "moveToNextDisplay", title: "Move Window to Next Display", category: "move", schemaKey: "move-to-next-display" },
   moveToPreviousDisplay: { action: "moveToPreviousDisplay", title: "Move Window to Previous Display", category: "move", schemaKey: "move-to-previous-display" },
+  moveToNextDesktop: { action: "moveToNextDesktop", title: "Move Window to Next Desktop", category: "move", schemaKey: "move-to-next-desktop" },
+  moveToPreviousDesktop: { action: "moveToPreviousDesktop", title: "Move Window to Previous Desktop", category: "move", schemaKey: "move-to-previous-desktop" },
+  swapLeft: { action: "swapLeft", title: "Swap Window Left", category: "move", schemaKey: "swap-left" },
+  swapRight: { action: "swapRight", title: "Swap Window Right", category: "move", schemaKey: "swap-right" },
+  swapUp: { action: "swapUp", title: "Swap Window Up", category: "move", schemaKey: "swap-up" },
+  swapDown: { action: "swapDown", title: "Swap Window Down", category: "move", schemaKey: "swap-down" },
 
   expandLeft: { action: "expandLeft", title: "Expand Span Left", category: "expand", schemaKey: "expand-left" },
   expandRight: { action: "expandRight", title: "Expand Span Right", category: "expand", schemaKey: "expand-right" },
@@ -77,11 +130,25 @@ export const SHORTCUT_ACTION_METADATA: Record<ShortcutAction, ShortcutActionMeta
   shrinkUp: { action: "shrinkUp", title: "Shrink Span from Bottom", category: "shrink", schemaKey: "shrink-up" },
   shrinkDown: { action: "shrinkDown", title: "Shrink Span from Top", category: "shrink", schemaKey: "shrink-down" },
 
+  snapLeftHalf: { action: "snapLeftHalf", title: "Snap to Left Half", category: "quickSnap", schemaKey: "snap-left-half" },
+  snapRightHalf: { action: "snapRightHalf", title: "Snap to Right Half", category: "quickSnap", schemaKey: "snap-right-half" },
+  snapTopHalf: { action: "snapTopHalf", title: "Snap to Top Half", category: "quickSnap", schemaKey: "snap-top-half" },
+  snapBottomHalf: { action: "snapBottomHalf", title: "Snap to Bottom Half", category: "quickSnap", schemaKey: "snap-bottom-half" },
+  snapTopLeftQuarter: { action: "snapTopLeftQuarter", title: "Snap to Top-Left Quarter", category: "quickSnap", schemaKey: "snap-top-left-quarter" },
+  snapTopRightQuarter: { action: "snapTopRightQuarter", title: "Snap to Top-Right Quarter", category: "quickSnap", schemaKey: "snap-top-right-quarter" },
+  snapBottomLeftQuarter: { action: "snapBottomLeftQuarter", title: "Snap to Bottom-Left Quarter", category: "quickSnap", schemaKey: "snap-bottom-left-quarter" },
+  snapBottomRightQuarter: { action: "snapBottomRightQuarter", title: "Snap to Bottom-Right Quarter", category: "quickSnap", schemaKey: "snap-bottom-right-quarter" },
+  centerWindow: { action: "centerWindow", title: "Center Window", category: "quickSnap", schemaKey: "center-window" },
+  quickSnapOverlay: { action: "quickSnapOverlay", title: "Quick Snap Overlay", category: "quickSnap", schemaKey: "quick-snap-overlay" },
+  tileAllWindows: { action: "tileAllWindows", title: "Tile All Open Windows", category: "quickSnap", schemaKey: "tile-all-windows" },
+
   snapFullGrid: { action: "snapFullGrid", title: "Snap to Full Grid", category: "workspace", schemaKey: "snap-full-grid" },
   undoLastSnap: { action: "undoLastSnap", title: "Undo Last Snap", category: "workspace", schemaKey: "undo-last-snap" },
   toggleGridEditor: { action: "toggleGridEditor", title: "Open Grid Layout Editor", category: "workspace", schemaKey: "toggle-grid-editor" },
   cycleNextLayout: { action: "cycleNextLayout", title: "Cycle Next Grid Layout", category: "workspace", schemaKey: "cycle-next-layout" },
+  cyclePreviousLayout: { action: "cyclePreviousLayout", title: "Cycle Previous Grid Layout", category: "workspace", schemaKey: "cycle-previous-layout" },
   toggleLockGridLayout: { action: "toggleLockGridLayout", title: "Toggle Lock Grid Layout", category: "workspace", schemaKey: "toggle-lock-grid-layout" },
+  togglePause: { action: "togglePause", title: "Pause / Resume TesserGrid", category: "workspace", schemaKey: "toggle-pause" },
 };
 
 export interface ShortcutModifiers {
@@ -348,18 +415,49 @@ function kdeKeyName(key: string): string {
       return "[";
     case "Return":
       return "Return";
+    case "KP_Enter":
+      return "Enter";
     case "space":
       return "Space";
     case "Page_Up":
       return "PgUp";
     case "Page_Down":
       return "PgDown";
+    case "BackSpace":
+      return "Backspace";
+    case "Delete":
+      return "Del";
+    case "Insert":
+      return "Ins";
+    case "ISO_Left_Tab":
+      return "Tab";
+    case "KP_0":
+    case "KP_1":
+    case "KP_2":
+    case "KP_3":
+    case "KP_4":
+    case "KP_5":
+    case "KP_6":
+    case "KP_7":
+    case "KP_8":
+    case "KP_9":
+      return `Num+${key.slice(3)}`;
+    case "KP_Decimal":
+      return "Num+.";
+    case "KP_Add":
+      return "Num++";
+    case "KP_Subtract":
+      return "Num+-";
+    case "KP_Multiply":
+      return "Num+*";
+    case "KP_Divide":
+      return "Num+/";
     default:
       return key.length === 1 ? key.toUpperCase() : key;
   }
 }
 
-function displayKeyLabel(key: string): string {
+export function displayKeyLabel(key: string): string {
   switch (key) {
     case "Left":
       return "←";
@@ -371,20 +469,56 @@ function displayKeyLabel(key: string): string {
       return "↓";
     case "Return":
       return "Enter";
+    case "KP_Enter":
+      return "Num Enter";
     case "bracketright":
       return "]";
     case "bracketleft":
       return "[";
     case "space":
       return "Space";
+    case "Tab":
+    case "ISO_Left_Tab":
+      return "Tab";
     case "Page_Up":
       return "PgUp";
     case "Page_Down":
       return "PgDn";
+    case "Home":
+      return "Home";
+    case "End":
+      return "End";
+    case "Delete":
+      return "Del";
+    case "Insert":
+      return "Ins";
     case "Escape":
       return "Esc";
     case "BackSpace":
       return "Backspace";
+    case "KP_0":
+    case "KP_1":
+    case "KP_2":
+    case "KP_3":
+    case "KP_4":
+    case "KP_5":
+    case "KP_6":
+    case "KP_7":
+    case "KP_8":
+    case "KP_9":
+      return `Num ${key.slice(3)}`;
+    case "KP_Decimal":
+      return "Num .";
+    case "KP_Multiply":
+      return "Num *";
+    case "KP_Add":
+      return "Num +";
+    case "KP_Subtract":
+      return "Num -";
+    case "KP_Divide":
+      return "Num /";
+    case "KP_Equal":
+      return "Num =";
     default:
       return key.length === 1 ? key.toUpperCase() : key;
   }
@@ -397,9 +531,11 @@ function displayKeyLabel(key: string): string {
  * - `Ctrl+Super+Shift+Arrows`: Expand span
  * - `Ctrl+Alt+Super+Arrows`: Shrink span
  * - `Super+Alt+PgDn / PgUp`: Move window to next / previous display
- * - `Super+Alt+Enter / Z / G / ] / L`: Full Grid, Undo, Grid Editor, Cycle Layout, Lock Grid
+ * - `Super+Alt+C / Space / Enter / Z / G / ] / [ / L`: Center, Quick Snap Overlay, Full Grid, Undo,
+ *   Grid Editor, Cycle Next/Previous Layout, Lock Grid
+ * Optional halves/quarters, swap, adjacent-desktop, auto-tile, and pause actions remain unbound by default.
  */
-export function defaultLinuxShortcuts(): Record<ShortcutAction, ShortcutBinding> {
+export function defaultLinuxShortcuts(): Partial<Record<ShortcutAction, ShortcutBinding>> {
   return {
     moveLeft: { key: "Left", modifiers: createShortcutModifiers({ control: true, super: true }) },
     moveRight: { key: "Right", modifiers: createShortcutModifiers({ control: true, super: true }) },
@@ -448,6 +584,14 @@ export function defaultLinuxShortcuts(): Record<ShortcutAction, ShortcutBinding>
       modifiers: createShortcutModifiers({ control: true, alt: true, super: true }),
     },
 
+    centerWindow: {
+      key: "c",
+      modifiers: createShortcutModifiers({ super: true, alt: true }),
+    },
+    quickSnapOverlay: {
+      key: "space",
+      modifiers: createShortcutModifiers({ super: true, alt: true }),
+    },
     snapFullGrid: {
       key: "Return",
       modifiers: createShortcutModifiers({ super: true, alt: true }),
@@ -462,6 +606,10 @@ export function defaultLinuxShortcuts(): Record<ShortcutAction, ShortcutBinding>
     },
     cycleNextLayout: {
       key: "bracketright",
+      modifiers: createShortcutModifiers({ super: true, alt: true }),
+    },
+    cyclePreviousLayout: {
+      key: "bracketleft",
       modifiers: createShortcutModifiers({ super: true, alt: true }),
     },
     toggleLockGridLayout: {

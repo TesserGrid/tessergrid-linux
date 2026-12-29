@@ -2,6 +2,25 @@
 
 All notable changes to **TesserGrid for Linux** will be documented in this file.
 
+## [0.2.2] - 2026-12-29
+
+### Added
+- **Move Windows to Specific Workspaces & Desktops (macOS v0.2.2 Parity)**:
+  - Assign per-Desktop **Move Window** shortcuts and per-App Workspace **Send App** shortcuts in GNOME Preferences → **Workspaces** (12+12 additional GSettings shortcut slots), KWin Shortcuts, and X11 CLI (`move-desktop`, `send-to-workspace`).
+  - Added relative **Move Window to Previous / Next Desktop** actions, a **Move to Desktop / Workspace** GNOME top-bar submenu, and configurable *Follow window to destination desktop* and *Re-snap window to destination desktop's grid* toggles.
+- **Per-App Auto-Snap Rules (`WindowRule`)**: Automatically snap newly opened windows matching an app identifier (with optional case-insensitive window title filter, tile index `1–36`, layout override, and monitor override) via the new **App Rules** tab in GNOME Preferences, KWin config (`windowRulesJson`), and X11 CLI (`list-rules`, `add-rule`, `delete-rule`)—respecting Excluded Apps and Pause mode without fighting manual repositions.
+- **Auto-Tile All Open Windows**: Arrange all visible, resizable standard windows on the active display across the current regular or dynamic mosaic grid (placing the focused window in Tile 1) via the GNOME top-bar menu, global shortcut, KWin shortcut, or `tessergrid-x11 tile-all`.
+- **Swap Windows**: Swap the focused window's grid position with the adjacent window (`Left`, `Right`, `Up`, `Down`) via shortcuts, the GNOME **Swap Window** top-bar submenu, KWin shortcuts, or `tessergrid-x11 swap <dir>`, recording undo history for both windows.
+- **Quick Snap Overlay, Halves/Quarters, Center, Pause & More**:
+  - Interactive **Quick Snap Overlay** (`Super+Alt+Space` — press `1`–`9`/`0`/`A`–`Z`, Arrow keys, `Shift+Arrow`/`Shift+Key` to span, `Enter`/`Space` to commit, `Esc` to cancel, or click/`Shift+click` tiles) in both GNOME Shell and KDE Plasma 6.
+  - **Halves & Quarters** quick-snap actions (left/right/top/bottom halves and all four quarters), **Center Window** (`Super+Alt+C`), **Cycle Previous Layout** (`Super+Alt+[`), and **Pause / Resume TesserGrid** master toggle (with paused indicator in the GNOME top bar).
+  - **Drag-to-Edge Snapping** (`enableEdgeSnapping`: top edge opens grid overlay, left/right edges snap to halves), **Restore Original Window Size on Drag (Unsnap)** (`restoreSizeOnUnsnap`), **Overlay Activation Delay** (`0–500 ms` when drag trigger is `None`), **Overlay Opacity** (`40–100%`), **Show Visual Feedback**, **Auto-Realign on Display Change**, opt-in daily **Automatic Update Checks** (`checkForUpdatesAutomatically`), and expanded function/numpad/navigation key shortcut labels.
+- **Built-in Localization (`en` + `pt-BR`)**: Added `@tessergrid/grid-core` localization catalog (`translate` / `formatMessage`) with complete Brazilian Portuguese (`pt-BR`) translations and locale detection.
+- **Schema v4 Persistence & Interop**: Added `windowRules`, `spaceMoveShortcuts`, `LogicalWorkspace.moveWindowShortcut`, `clearedShortcutActions`, automatic new-default shortcut seeding on `< v4` migration, built-in preset deduplication in `mergeImportedLayouts()`, and expanded Vitest suites (`v022Features.test.ts`).
+
+### Improved & Hardened
+- **Updater URL Hardening**: Rejected dot-segment (`..` / `.`) path traversal in download and release-page URLs across `@tessergrid/grid-core` and KWin config (`config.qml`).
+
 ## [0.2.0] - 2026-12-28
 
 ### Added

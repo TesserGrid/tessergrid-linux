@@ -12,6 +12,8 @@ import {
   type NewLayoutTemplate,
   type OverlayState,
   type PendingActionSummary,
+  type Point,
+  type QuickSnapOverlayState,
   type Rect,
   type ResolvedTile,
   SHORTCUT_ACTION_METADATA,
@@ -19,32 +21,42 @@ import {
   type SnapTarget,
   TesserGridController,
   type TrackAxis,
+  type WindowRule,
   type WorkspaceInfo,
   type WorkspaceState,
   cellSpanColumnCount,
   cellSpanRowCount,
   decodeLogicalWorkspace,
+  decodeWindowRule,
   defaultLinuxShortcuts,
   disambiguatedDisplayName,
   dividerPositions,
   editorDividersEqual,
+  expandedTarget,
   getColumnFractions,
+  getFullGridTarget,
   getLayoutSummaryLabel,
   getRowFractions,
   initialDefaultWorkspaceState,
   isMosaicLayout,
   isSingleCellSpan,
   mosaicGeometry,
+  movedTarget,
   newLayoutTemplateDisplayName,
   normalizeDragTrigger,
   normalizeSweepModifier,
+  oneBasedTileIndexForQuickSnapKey,
   parseWorkspaceStateJson,
+  quickSnapKeyLabel,
   rectForTarget,
   resolveLayoutForWorkspace,
   resolveTiles,
   serializeWorkspaceStateJson,
   snapTargetContainsTile,
+  t,
+  tileTarget,
   toKdeShortcut,
+  unionTarget,
 } from "@tessergrid/grid-core";
 
 export interface KWinHostBridge {
@@ -52,9 +64,11 @@ export interface KWinHostBridge {
   getActiveWorkspace(displayID?: string): WorkspaceInfo | null;
   getWorkspaces?(displayID?: string): WorkspaceInfo[];
   getFocusedWindow(): ManagedWindowInfo | null;
+  getVisibleWindows?(displayID: string): ManagedWindowInfo[];
   getWindowFrame(windowID: string): Rect | null;
   setWindowFrame(windowID: string, frame: Rect): boolean;
   switchToWorkspace?(spaceID: string): boolean;
+  moveWindowToWorkspace?(windowID: string, spaceID: string, follow: boolean): boolean;
   applyWorkspaceAppVisibility?(
     assignedAppIDs: ReadonlySet<string>,
     hideOtherApps: boolean,
@@ -62,8 +76,30 @@ export interface KWinHostBridge {
   ): void;
   saveWorkspaceStateJson(json: string): void;
   onOverlayChanged(model: KWinOverlayViewModel | null): void;
+  onQuickSnapChanged?(model: KWinQuickSnapViewModel | null): void;
   onToast(display: DisplayInfo, title: string, subtitle: string): void;
   onEditorChanged(model: KWinEditorViewModel | null): void;
+}
+
+export interface KWinQuickSnapTileVM {
+  readonly id: string;
+  readonly displayIndex: number;
+  readonly keyLabel: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly highlighted: boolean;
+}
+
+export interface KWinQuickSnapViewModel {
+  readonly display: DisplayInfo;
+  readonly layoutName: string;
+  readonly workspaceName: string;
+  readonly windowAppName: string;
+  readonly overlayOpacity: number;
+  readonly hintText: string;
+  readonly tiles: KWinQuickSnapTileVM[];
 }
 
 export interface KWinOverlayTileVM {
@@ -83,6 +119,7 @@ export interface KWinOverlayViewModel {
   readonly isSweepSpanning: boolean;
   readonly isGridLocked: boolean;
   readonly isFlashMode: boolean;
+  readonly overlayOpacity: number;
   readonly tiles: KWinOverlayTileVM[];
   readonly activeZone: {
     readonly x: number;
@@ -181,7 +218,7 @@ export interface KWinShortcutSpec {
 }
 
 export interface KWinWorkspaceShortcutSpec {
-  readonly kind: "workspace" | "clearWorkspace" | "desktop";
+  readonly kind: "workspace" | "workspaceMove" | "clearWorkspace" | "desktop" | "desktopMove";
   readonly index: number;
   readonly id: string;
   readonly title: string;
@@ -194,7 +231,7 @@ export function getKWinShortcutSpecs(): KWinShortcutSpec[] {
     action,
     id: `tessergrid_${SHORTCUT_ACTION_METADATA[action].schemaKey}`,
     title: `TesserGrid: ${SHORTCUT_ACTION_METADATA[action].title}`,
-    defaultKey: toKdeShortcut(defaults[action]),
+    defaultKey: defaults[action] ? toKdeShortcut(defaults[action]!) : "",
   }));
 }
 
@@ -206,6 +243,15 @@ export function getKWinWorkspaceShortcutSpecs(slotCount = 8): KWinWorkspaceShort
       index: i,
       id: `tessergrid_workspace_${i + 1}`,
       title: `TesserGrid: Activate App Workspace ${i + 1}`,
+      defaultKey: "",
+    });
+  }
+  for (let i = 0; i < slotCount; i += 1) {
+    specs.push({
+      kind: "workspaceMove",
+      index: i,
+      id: `tessergrid_workspace_move_${i + 1}`,
+      title: `TesserGrid: Send App to Workspace ${i + 1}`,
       defaultKey: "",
     });
   }
@@ -222,6 +268,15 @@ export function getKWinWorkspaceShortcutSpecs(slotCount = 8): KWinWorkspaceShort
       index: i,
       id: `tessergrid_desktop_${i + 1}`,
       title: `TesserGrid: Switch to Desktop ${i + 1}`,
+      defaultKey: "",
+    });
+  }
+  for (let i = 0; i < slotCount; i += 1) {
+    specs.push({
+      kind: "desktopMove",
+      index: i,
+      id: `tessergrid_desktop_move_${i + 1}`,
+      title: `TesserGrid: Move Window to Desktop ${i + 1}`,
       defaultKey: "",
     });
   }
@@ -263,6 +318,7 @@ function buildOverlayViewModel(
     isSweepSpanning: overlay.isSweepSpanning,
     isGridLocked: overlay.isGridLocked,
     isFlashMode,
+    overlayOpacity: overlay.overlayOpacity,
     tiles: tiles.map((tile) => ({
       id: tile.id,
       displayIndex: tile.displayIndex,
@@ -526,7 +582,43 @@ export function createKWinEngine(
 
   let editorSession: GridEditorSession | null = null;
   let editorSpaceID: string | null = null;
+  let quickSnapState: QuickSnapOverlayState | null = null;
+  let quickSnapHighlight: SnapTarget | null = null;
   let controller: TesserGridController;
+
+  function emitQuickSnap(): void {
+    if (!quickSnapState) {
+      host.onQuickSnapChanged?.(null);
+      return;
+    }
+    const local = {
+      x: 0,
+      y: 0,
+      width: quickSnapState.display.workArea.width,
+      height: quickSnapState.display.workArea.height,
+    };
+    const tiles = resolveTiles(quickSnapState.layout, local);
+    host.onQuickSnapChanged?.({
+      display: quickSnapState.display,
+      layoutName: quickSnapState.layout.name,
+      workspaceName: quickSnapState.workspaceName ?? "",
+      windowAppName: quickSnapState.windowAppName ?? "",
+      overlayOpacity: quickSnapState.overlayOpacity,
+      hintText: t("Quick Snap — Press 1–9, 0, A–Z, Arrows (Shift to span), Enter, or Esc"),
+      tiles: tiles.map((tile) => ({
+        id: tile.id,
+        displayIndex: tile.displayIndex,
+        keyLabel: quickSnapKeyLabel(tile.displayIndex) ?? String(tile.displayIndex),
+        x: tile.rect.x,
+        y: tile.rect.y,
+        width: tile.rect.width,
+        height: tile.rect.height,
+        highlighted: quickSnapHighlight
+          ? snapTargetContainsTile(quickSnapHighlight, tile)
+          : false,
+      })),
+    });
+  }
 
   function emitEditor(): void {
     if (editorSession) {
@@ -548,9 +640,12 @@ export function createKWinEngine(
     getActiveWorkspace: (displayID) => host.getActiveWorkspace(displayID),
     getWorkspaces: (displayID) => host.getWorkspaces?.(displayID) ?? [],
     getFocusedWindow: () => host.getFocusedWindow(),
+    getVisibleWindows: (displayID) => host.getVisibleWindows?.(displayID) ?? [],
     getWindowFrame: (windowID) => host.getWindowFrame(windowID),
     setWindowFrame: (windowID, frame) => host.setWindowFrame(windowID, frame),
     switchToWorkspace: (spaceID) => host.switchToWorkspace?.(spaceID) ?? false,
+    moveWindowToWorkspace: (windowID, spaceID, follow) =>
+      host.moveWindowToWorkspace?.(windowID, spaceID, follow) ?? false,
     applyWorkspaceAppVisibility: (assignedAppIDs, hideOtherApps, excludedAppIDs) =>
       host.applyWorkspaceAppVisibility?.(assignedAppIDs, hideOtherApps, excludedAppIDs),
     persistState: (state) => host.saveWorkspaceStateJson(serializeWorkspaceStateJson(state)),
@@ -564,6 +659,16 @@ export function createKWinEngine(
         ),
       ),
     hideOverlay: () => host.onOverlayChanged(null),
+    showQuickSnapOverlay: (overlay) => {
+      quickSnapState = overlay;
+      quickSnapHighlight = overlay.highlightedTarget;
+      emitQuickSnap();
+    },
+    hideQuickSnapOverlay: () => {
+      quickSnapState = null;
+      quickSnapHighlight = null;
+      emitQuickSnap();
+    },
     flashSnapFeedback: (display, layout, target) => {
       host.onOverlayChanged(
         buildOverlayViewModel(
@@ -578,6 +683,7 @@ export function createKWinEngine(
               ? controller.activeWorkspaceDisplayName(display.id)
               : null,
             isGridLocked: controller.state.settings.lockGridLayout,
+            overlayOpacity: controller.state.settings.overlayOpacity,
           },
           true,
         ),
@@ -649,6 +755,7 @@ export function createKWinEngine(
       controller.handleShortcutAction(action);
     },
     applyKConfigOverrides(cfg: {
+      isPaused?: boolean;
       enableDragToSnap?: boolean;
       dragTrigger?: string;
       sweepModifier?: string;
@@ -656,10 +763,19 @@ export function createKWinEngine(
       dividerSpanThreshold?: number;
       enableLinkedWindowResizing?: boolean;
       lockGridLayout?: boolean;
+      restoreSizeOnUnsnap?: boolean;
+      enableEdgeSnapping?: boolean;
+      dragActivationDelayMs?: number;
+      showVisualFeedback?: boolean;
+      overlayOpacity?: number;
+      autoRealignOnDisplayChange?: boolean;
+      followWindowToDesktop?: boolean;
+      realignWindowOnDesktopMove?: boolean;
       showWorkspaceNameInMenuBar?: boolean;
       excludedAppIdentifiers?: string;
       spaceNamesJson?: string;
       logicalWorkspacesJson?: string;
+      windowRulesJson?: string;
     }): void {
       const current = controller.state;
       const excluded =
@@ -715,6 +831,28 @@ export function createKWinEngine(
         }
       }
 
+      let windowRules: readonly WindowRule[] = current.windowRules;
+      if (typeof cfg.windowRulesJson === "string") {
+        const trimmed = cfg.windowRulesJson.trim();
+        if (trimmed.length === 0) {
+          windowRules = [];
+        } else {
+          try {
+            const parsed = JSON.parse(trimmed) as unknown;
+            if (Array.isArray(parsed)) {
+              const decoded: WindowRule[] = [];
+              for (const item of parsed) {
+                const r = decodeWindowRule(item);
+                if (r) decoded.push(r);
+              }
+              windowRules = decoded;
+            }
+          } catch {
+            // Ignore malformed JSON in KConfig
+          }
+        }
+      }
+
       const activeLogicalWorkspaceID =
         current.activeLogicalWorkspaceID &&
         logicalWorkspaces.some((w) => w.id === current.activeLogicalWorkspaceID)
@@ -727,8 +865,10 @@ export function createKWinEngine(
           spaceNames,
           logicalWorkspaces,
           activeLogicalWorkspaceID,
+          windowRules,
           settings: {
             ...current.settings,
+            isPaused: cfg.isPaused ?? current.settings.isPaused,
             enableDragToSnap: cfg.enableDragToSnap ?? current.settings.enableDragToSnap,
             dragTrigger:
               cfg.dragTrigger !== undefined
@@ -747,6 +887,27 @@ export function createKWinEngine(
             enableLinkedWindowResizing:
               cfg.enableLinkedWindowResizing ?? current.settings.enableLinkedWindowResizing,
             lockGridLayout: cfg.lockGridLayout ?? current.settings.lockGridLayout,
+            restoreSizeOnUnsnap:
+              cfg.restoreSizeOnUnsnap ?? current.settings.restoreSizeOnUnsnap,
+            enableEdgeSnapping:
+              cfg.enableEdgeSnapping ?? current.settings.enableEdgeSnapping,
+            dragActivationDelayMs:
+              typeof cfg.dragActivationDelayMs === "number" &&
+              Number.isFinite(cfg.dragActivationDelayMs)
+                ? Math.min(Math.max(Math.trunc(cfg.dragActivationDelayMs), 0), 500)
+                : current.settings.dragActivationDelayMs,
+            showVisualFeedback:
+              cfg.showVisualFeedback ?? current.settings.showVisualFeedback,
+            overlayOpacity:
+              typeof cfg.overlayOpacity === "number" && Number.isFinite(cfg.overlayOpacity)
+                ? Math.min(Math.max(cfg.overlayOpacity, 0.4), 1.0)
+                : current.settings.overlayOpacity,
+            autoRealignOnDisplayChange:
+              cfg.autoRealignOnDisplayChange ?? current.settings.autoRealignOnDisplayChange,
+            followWindowToDesktop:
+              cfg.followWindowToDesktop ?? current.settings.followWindowToDesktop,
+            realignWindowOnDesktopMove:
+              cfg.realignWindowOnDesktopMove ?? current.settings.realignWindowOnDesktopMove,
             showWorkspaceNameInMenuBar:
               cfg.showWorkspaceNameInMenuBar ?? current.settings.showWorkspaceNameInMenuBar,
             excludedAppIdentifiers: excluded,
@@ -787,14 +948,94 @@ export function createKWinEngine(
       if (!target) return false;
       return controller.switchToDesktopWorkspace(target.id, showFeedback);
     },
+    sendFrontWindowAppToLogicalWorkspaceByIndex(index: number, showFeedback = true): boolean {
+      const ws = controller.logicalWorkspaces[index];
+      if (!ws) return false;
+      return controller.sendFrontWindowAppToLogicalWorkspace(ws.id, showFeedback);
+    },
+    moveFrontWindowToDesktopByIndex(index: number, showFeedback = true): boolean {
+      const all = host.getWorkspaces?.() ?? [];
+      const target = all[index];
+      if (!target) return false;
+      return controller.moveFrontWindowToDesktop(target.id, showFeedback);
+    },
+    applyMatchingRuleToWindow(win: ManagedWindowInfo): boolean {
+      return controller.applyMatchingRuleToWindow(win);
+    },
+    realignAllDisplays(): void {
+      controller.realignAllDisplays();
+    },
+    quickSnapKey(key: string, shiftHeld: boolean): boolean {
+      if (!quickSnapState) return false;
+      const idx = oneBasedTileIndexForQuickSnapKey(key);
+      if (idx === null) return false;
+      return this.quickSnapSelectTileIndex(idx, shiftHeld);
+    },
+    quickSnapSelectTileIndex(oneBasedIndex: number, shiftHeld: boolean): boolean {
+      if (!quickSnapState) return false;
+      const local = {
+        x: 0,
+        y: 0,
+        width: quickSnapState.display.workArea.width,
+        height: quickSnapState.display.workArea.height,
+      };
+      const target = tileTarget(oneBasedIndex, quickSnapState.layout, local);
+      if (!target) return false;
+      if (shiftHeld && quickSnapHighlight) {
+        quickSnapHighlight = unionTarget(
+          quickSnapHighlight,
+          target,
+          quickSnapState.layout,
+          local,
+        );
+        emitQuickSnap();
+        return true;
+      }
+      return controller.commitQuickSnapTarget(target, true);
+    },
+    quickSnapNavigate(direction: "left" | "right" | "up" | "down", shiftHeld: boolean): void {
+      if (!quickSnapState) return;
+      const local = {
+        x: 0,
+        y: 0,
+        width: quickSnapState.display.workArea.width,
+        height: quickSnapState.display.workArea.height,
+      };
+      const current =
+        quickSnapHighlight ??
+        tileTarget(1, quickSnapState.layout, local) ??
+        getFullGridTarget(quickSnapState.layout);
+      quickSnapHighlight = shiftHeld
+        ? expandedTarget(current, direction, quickSnapState.layout, local)
+        : movedTarget(current, direction, quickSnapState.layout, local);
+      emitQuickSnap();
+    },
+    quickSnapCommit(): boolean {
+      if (!quickSnapState) return false;
+      const local = {
+        x: 0,
+        y: 0,
+        width: quickSnapState.display.workArea.width,
+        height: quickSnapState.display.workArea.height,
+      };
+      const chosen = quickSnapHighlight ?? tileTarget(1, quickSnapState.layout, local);
+      if (!chosen) {
+        controller.dismissQuickSnapOverlay();
+        return false;
+      }
+      return controller.commitQuickSnapTarget(chosen, true);
+    },
+    quickSnapCancel(): void {
+      controller.dismissQuickSnapOverlay();
+    },
     beginMoveDrag(win: ManagedWindowInfo): boolean {
       return controller.beginMoveDrag(win);
     },
     updateMoveDrag(x: number, y: number, modifiers: ModifierState): void {
       controller.updateMoveDrag({ x, y }, modifiers);
     },
-    endMoveDrag(modifiers: ModifierState): boolean {
-      return controller.endMoveDrag(modifiers);
+    endMoveDrag(modifiers: ModifierState, pointer?: Point): boolean {
+      return controller.endMoveDrag(modifiers, pointer);
     },
     beginResizeDrag(win: ManagedWindowInfo, modifiers: ModifierState): boolean {
       return controller.beginResizeDrag(win, modifiers);

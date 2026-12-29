@@ -21,17 +21,17 @@ import {
   getLayoutSummaryLabel,
   importLayoutsJson,
   logicalWorkspaceDisplayName,
+  mergeImportedLayouts,
   parseSha256SumsText,
   pruneWorkspaceAssignments,
   regularTarget,
   singleCellSpan,
   sweepModifierDisplayName,
-  upsertLayout,
 } from "@tessergrid/grid-core";
 import { NodePresetStore } from "@tessergrid/grid-core/node";
 import { X11CompositorAdapter } from "./x11Adapter.js";
 
-const CLI_VERSION = "0.2.0";
+const CLI_VERSION = "0.2.2";
 
 function isDirection(raw: string | undefined): raw is GridDirection {
   return raw === "left" || raw === "right" || raw === "up" || raw === "down";
@@ -60,6 +60,42 @@ export async function runCli(argv: string[]): Promise<number> {
       controller.shrinkFrontWindow(arg1);
       return 0;
 
+    case "swap":
+      if (!isDirection(arg1)) return printUsage();
+      controller.swapFrontWindow(arg1);
+      return 0;
+
+    case "half":
+      if (!isDirection(arg1)) return printUsage();
+      controller.snapFrontWindowHalf(arg1);
+      return 0;
+
+    case "quarter": {
+      if (arg1 === "top-left") controller.snapFrontWindowQuarter("left", "up");
+      else if (arg1 === "top-right") controller.snapFrontWindowQuarter("right", "up");
+      else if (arg1 === "bottom-left") controller.snapFrontWindowQuarter("left", "down");
+      else if (arg1 === "bottom-right") controller.snapFrontWindowQuarter("right", "down");
+      else return printUsage();
+      return 0;
+    }
+
+    case "tile": {
+      const idx = Number.parseInt(arg1 ?? "", 10);
+      if (!Number.isInteger(idx) || idx < 1 || idx > 36) return printUsage();
+      controller.snapFrontWindowToTile(idx);
+      return 0;
+    }
+
+    case "center":
+      controller.centerFrontWindow();
+      return 0;
+
+    case "tile-all": {
+      const count = controller.tileAllOpenWindows();
+      console.log(`Tiled ${count} window(s).`);
+      return 0;
+    }
+
     case "next-display":
       controller.moveFrontWindowToAdjacentDisplay(1);
       return 0;
@@ -67,6 +103,46 @@ export async function runCli(argv: string[]): Promise<number> {
     case "prev-display":
       controller.moveFrontWindowToAdjacentDisplay(-1);
       return 0;
+
+    case "move-desktop": {
+      if (!arg1) return printUsage();
+      if (arg1 === "next") {
+        controller.moveFrontWindowToAdjacentDesktop(1);
+        return 0;
+      }
+      if (arg1 === "prev" || arg1 === "previous") {
+        controller.moveFrontWindowToAdjacentDesktop(-1);
+        return 0;
+      }
+      const spaceID = resolveDesktopArg(arg1);
+      const ok = controller.moveFrontWindowToDesktop(spaceID);
+      if (!ok) {
+        console.error(`Could not move window to desktop: ${spaceID}`);
+        return 1;
+      }
+      return 0;
+    }
+
+    case "send-to-workspace": {
+      if (!arg1) return printUsage();
+      const q = arg1.trim().toLowerCase();
+      const found = controller.logicalWorkspaces.find(
+        (w) =>
+          w.id.toLowerCase() === q ||
+          logicalWorkspaceDisplayName(w).toLowerCase() === q,
+      );
+      if (!found) {
+        console.error(`App Workspace not found: ${arg1}`);
+        return 1;
+      }
+      const ok = controller.sendFrontWindowAppToLogicalWorkspace(found.id, false);
+      if (!ok) {
+        console.error("Could not send focused window app to workspace.");
+        return 1;
+      }
+      console.log(`Sent focused app to "${logicalWorkspaceDisplayName(found)}"`);
+      return 0;
+    }
 
     case "full":
       controller.snapFrontWindowFullGrid();
@@ -79,6 +155,57 @@ export async function runCli(argv: string[]): Promise<number> {
     case "cycle-layout":
       controller.cycleNextLayout();
       return 0;
+
+    case "cycle-prev-layout":
+      controller.cyclePreviousLayout();
+      return 0;
+
+    case "toggle-pause": {
+      const paused = controller.togglePause();
+      console.log(paused ? "TesserGrid Paused" : "TesserGrid Resumed");
+      return 0;
+    }
+
+    case "list-rules": {
+      const rules = controller.windowRules;
+      console.log("App Auto-Snap Rules:");
+      if (rules.length === 0) {
+        console.log("  (none)");
+      } else {
+        for (const r of rules) {
+          const status = r.isEnabled ? "enabled" : "disabled";
+          const titlePart = r.windowTitleContains ? `, title~="${r.windowTitleContains}"` : "";
+          console.log(
+            `  - ${r.appIdentifier} -> Tile ${r.tileIndex}${titlePart} (${status}) [${r.id}]`,
+          );
+        }
+      }
+      return 0;
+    }
+
+    case "add-rule": {
+      if (!arg1 || !arg2) return printUsage();
+      const tileIdx = Number.parseInt(arg2, 10);
+      if (!Number.isInteger(tileIdx) || tileIdx < 1 || tileIdx > 36) return printUsage();
+      const created = controller.createWindowRule({
+        appIdentifier: arg1,
+        tileIndex: tileIdx,
+        windowTitleContains: arg3 || null,
+      });
+      console.log(`Created rule for "${created.appIdentifier}" -> Tile ${created.tileIndex} [${created.id}]`);
+      return 0;
+    }
+
+    case "delete-rule": {
+      if (!arg1) return printUsage();
+      const ok = controller.deleteWindowRule(arg1);
+      if (!ok) {
+        console.error(`Rule not found: ${arg1}`);
+        return 1;
+      }
+      console.log(`Deleted rule ${arg1}`);
+      return 0;
+    }
 
     case "toggle-lock": {
       const locked = controller.toggleLockGridLayout();
@@ -169,12 +296,9 @@ export async function runCli(argv: string[]): Promise<number> {
     case "import": {
       if (!arg1) return printUsage();
       const imported = importLayoutsJson(fs.readFileSync(arg1, "utf8"));
-      let next = controller.state;
-      for (const layout of imported) {
-        next = upsertLayout(next, layout);
-      }
-      controller.replaceState(next, true);
-      console.log(`Imported ${imported.length} layouts from ${arg1}`);
+      const merged = mergeImportedLayouts(controller.state, imported);
+      controller.replaceState(merged.state, true);
+      console.log(`Imported ${merged.processedCount} layouts from ${arg1}`);
       return 0;
     }
 
@@ -507,13 +631,25 @@ function printUsage(): number {
 
 Commands:
   move <left|right|up|down>              Move focused window to adjacent grid cell/tile
+  swap <left|right|up|down>              Swap focused window with adjacent window
   expand <left|right|up|down>            Expand focused window span in direction
   shrink <left|right|up|down>            Shrink focused window span
+  half <left|right|up|down>              Snap focused window to screen half
+  quarter <top-left|top-right|bottom-left|bottom-right>  Snap focused window to quarter
+  tile <1..36>                           Snap focused window to 1-based tile index
+  center                                 Center focused window on active display
+  tile-all                               Auto-tile all open windows on active display
   next-display | prev-display            Move focused window to adjacent monitor
+  move-desktop <index|id|next|prev>      Move focused window to a Desktop
+  send-to-workspace <name|id>            Send focused window's app to an App Workspace
   snap <row> <col>                       Snap focused window to 1-based (row, col)
   full                                   Snap focused window to full grid
   undo                                   Restore focused window's previous geometry
-  cycle-layout                           Cycle to next grid layout on active display/workspace
+  cycle-layout | cycle-prev-layout       Cycle next or previous grid layout
+  toggle-pause                           Pause or resume TesserGrid
+  list-rules                             List per-app auto-snap rules
+  add-rule <appID> <tile> [title]        Add a per-app auto-snap rule
+  delete-rule <id>                       Delete a per-app auto-snap rule
   list-layouts                           List Default and Custom grid layouts
   select-layout <name|id> [disp] [ws]    Assign a grid layout to a display or workspace
   list-workspaces                        List App Workspaces and X11 Desktops

@@ -13,6 +13,7 @@ Item {
     property var workspaceShortcutSpecs: TesserGrid.getKWinWorkspaceShortcutSpecs()
     property var windowMap: ({})
     property var overlayModel: null
+    property var quickSnapModel: null
     property var editorModel: null
     property string toastTitle: ""
     property string toastSubtitle: ""
@@ -105,6 +106,56 @@ Item {
         return false
     }
 
+    function moveKWinWindowToDesktop(windowID, spaceID, follow) {
+        var w = windowMap[windowID]
+        if (!w) return false
+        var desktops = Workspace.desktops || []
+        for (var i = 0; i < desktops.length; i++) {
+            var d = desktops[i]
+            var id = String(d.id || ("desktop-" + (d.x11DesktopNumber || (i + 1))))
+            if (id === spaceID) {
+                w.desktops = [d]
+                if (follow) {
+                    Workspace.currentDesktop = d
+                    Workspace.activeWindow = w
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    function readVisibleWindowsOnDisplay(displayID) {
+        var displays = readDisplays()
+        var targetDisplay = null
+        for (var dIdx = 0; dIdx < displays.length; dIdx++) {
+            if (displays[dIdx].id === displayID) {
+                targetDisplay = displays[dIdx]
+                break
+            }
+        }
+        var curDesk = Workspace.currentDesktop
+        var wins = Workspace.stackingOrder || Workspace.windows || []
+        var result = []
+        for (var i = wins.length - 1; i >= 0; i--) {
+            var w = wins[i]
+            if (!w || !w.normalWindow || w.minimized || w.fullScreen || !w.resizeable) continue
+            if (curDesk && w.desktops && w.desktops.length > 0 && w.desktops.indexOf(curDesk) === -1) {
+                continue
+            }
+            if (targetDisplay) {
+                var r = w.frameGeometry
+                var cx = r.x + r.width / 2
+                var cy = r.y + r.height / 2
+                var f = targetDisplay.frame
+                if (cx < f.x || cx > f.x + f.width || cy < f.y || cy > f.y + f.height) continue
+            }
+            var m = managedFromKWin(w)
+            if (m) result.push(m)
+        }
+        return result
+    }
+
     function applyKWinAppVisibility(assignedSet, hideOtherApps, excludedSet) {
         var assignedLower = Object.create(null)
         assignedSet.forEach(function(v) {
@@ -175,7 +226,8 @@ Item {
             if (!engine) return
             if (activeMoveWindow === win) {
                 activeMoveWindow = null
-                engine.endMoveDrag(currentModifiers())
+                var p = Workspace.cursorPos
+                engine.endMoveDrag(currentModifiers(), { x: p.x, y: p.y })
             } else if (activeResizeWindow === win) {
                 activeResizeWindow = null
                 engine.endResizeDrag(toRect(win.frameGeometry), currentModifiers())
@@ -191,6 +243,7 @@ Item {
     function syncConfig() {
         if (!engine) return
         engine.applyKConfigOverrides({
+            isPaused: KWin.readConfig("isPaused", false),
             enableDragToSnap: KWin.readConfig("enableDragToSnap", true),
             dragTrigger: String(KWin.readConfig("dragTrigger", "shift")),
             sweepModifier: String(KWin.readConfig("sweepModifier", "automatic")),
@@ -198,10 +251,19 @@ Item {
             dividerSpanThreshold: Number(KWin.readConfig("dividerSpanThreshold", 24)),
             enableLinkedWindowResizing: KWin.readConfig("enableLinkedWindowResizing", true),
             lockGridLayout: KWin.readConfig("lockGridLayout", false),
+            restoreSizeOnUnsnap: KWin.readConfig("restoreSizeOnUnsnap", true),
+            enableEdgeSnapping: KWin.readConfig("enableEdgeSnapping", false),
+            dragActivationDelayMs: Number(KWin.readConfig("dragActivationDelayMs", 0)),
+            showVisualFeedback: KWin.readConfig("showVisualFeedback", true),
+            overlayOpacity: Number(KWin.readConfig("overlayOpacity", 100)) / 100.0,
+            autoRealignOnDisplayChange: KWin.readConfig("autoRealignOnDisplayChange", true),
+            followWindowToDesktop: KWin.readConfig("followWindowToDesktop", true),
+            realignWindowOnDesktopMove: KWin.readConfig("realignWindowOnDesktopMove", true),
             showWorkspaceNameInMenuBar: KWin.readConfig("showWorkspaceNameInMenuBar", false),
             excludedAppIdentifiers: String(KWin.readConfig("excludedAppIdentifiers", "")),
             spaceNamesJson: String(KWin.readConfig("spaceNamesJson", "")),
-            logicalWorkspacesJson: String(KWin.readConfig("logicalWorkspacesJson", ""))
+            logicalWorkspacesJson: String(KWin.readConfig("logicalWorkspacesJson", "")),
+            windowRulesJson: String(KWin.readConfig("windowRulesJson", ""))
         })
     }
 
@@ -212,6 +274,7 @@ Item {
             getActiveWorkspace: readActiveWorkspace,
             getWorkspaces: readAllWorkspaces,
             getFocusedWindow: function() { return managedFromKWin(Workspace.activeWindow) },
+            getVisibleWindows: readVisibleWindowsOnDisplay,
             getWindowFrame: function(id) {
                 var w = windowMap[id]
                 return w ? toRect(w.frameGeometry) : null
@@ -229,6 +292,7 @@ Item {
                 return true
             },
             switchToWorkspace: switchToKWinDesktop,
+            moveWindowToWorkspace: moveKWinWindowToDesktop,
             applyWorkspaceAppVisibility: applyKWinAppVisibility,
             saveWorkspaceStateJson: function(_json) {
                 // Layouts & runtime state stay live in-memory; KConfig updates via config UI.
@@ -237,6 +301,13 @@ Item {
                 overlayModel = model
                 if (model && !activeMoveWindow) {
                     snapFlashTimer.restart()
+                }
+            },
+            onQuickSnapChanged: function(model) {
+                quickSnapModel = model
+                if (model) {
+                    quickSnapWindow.requestActivate()
+                    quickSnapKeyScope.forceActiveFocus()
                 }
             },
             onToast: function(display, title, subtitle) {
@@ -256,7 +327,18 @@ Item {
         for (var j = 0; j < existing.length; j++) {
             connectWindow(existing[j])
         }
-        Workspace.windowAdded.connect(connectWindow)
+        Workspace.windowAdded.connect(function(win) {
+            connectWindow(win)
+            if (engine && win && win.normalWindow && !win.minimized && !win.fullScreen) {
+                var m = managedFromKWin(win)
+                if (m) engine.applyMatchingRuleToWindow(m)
+            }
+        })
+        if (Workspace.screensChanged) {
+            Workspace.screensChanged.connect(function() {
+                if (engine) engine.realignAllDisplays()
+            })
+        }
         Options.configChanged.connect(syncConfig)
     }
 
@@ -289,10 +371,14 @@ Item {
                     if (!root.engine) return
                     if (modelData.kind === "workspace") {
                         root.engine.activateLogicalWorkspaceByIndex(modelData.index, true)
+                    } else if (modelData.kind === "workspaceMove") {
+                        root.engine.sendFrontWindowAppToLogicalWorkspaceByIndex(modelData.index, true)
                     } else if (modelData.kind === "clearWorkspace") {
                         root.engine.clearActiveLogicalWorkspace()
                     } else if (modelData.kind === "desktop") {
                         root.engine.switchToDesktopByIndex(modelData.index, true)
+                    } else if (modelData.kind === "desktopMove") {
+                        root.engine.moveFrontWindowToDesktopByIndex(modelData.index, true)
                     }
                 }
             }
@@ -318,10 +404,117 @@ Item {
         }
     }
 
+    // Interactive Quick Snap Overlay Window
+    QtWindow.Window {
+        id: quickSnapWindow
+        visible: root.quickSnapModel !== null
+        opacity: root.quickSnapModel ? root.quickSnapModel.overlayOpacity : 1.0
+        flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.BypassWindowManagerHint
+        color: "transparent"
+        x: root.quickSnapModel ? root.quickSnapModel.display.workArea.x : 0
+        y: root.quickSnapModel ? root.quickSnapModel.display.workArea.y : 0
+        width: root.quickSnapModel ? root.quickSnapModel.display.workArea.width : 1
+        height: root.quickSnapModel ? root.quickSnapModel.display.workArea.height : 1
+
+        Item {
+            id: quickSnapKeyScope
+            anchors.fill: parent
+            focus: true
+            Keys.onPressed: function(event) {
+                if (!root.engine || !root.quickSnapModel) return
+                var shiftHeld = (event.modifiers & Qt.ShiftModifier) !== 0
+                if (event.key === Qt.Key_Escape) {
+                    root.engine.quickSnapCancel()
+                    event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || (event.key === Qt.Key_Space && !shiftHeld)) {
+                    root.engine.quickSnapCommit()
+                    event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_Left) { root.engine.quickSnapNavigate("left", shiftHeld); event.accepted = true; return }
+                if (event.key === Qt.Key_Right) { root.engine.quickSnapNavigate("right", shiftHeld); event.accepted = true; return }
+                if (event.key === Qt.Key_Up) { root.engine.quickSnapNavigate("up", shiftHeld); event.accepted = true; return }
+                if (event.key === Qt.Key_Down) { root.engine.quickSnapNavigate("down", shiftHeld); event.accepted = true; return }
+                if (event.key >= Qt.Key_0 && event.key <= Qt.Key_9) {
+                    root.engine.quickSnapKey(String(event.key - Qt.Key_0), shiftHeld)
+                    event.accepted = true
+                    return
+                }
+                if (event.key >= Qt.Key_A && event.key <= Qt.Key_Z) {
+                    root.engine.quickSnapKey(String.fromCharCode(event.key), shiftHeld)
+                    event.accepted = true
+                    return
+                }
+            }
+
+            Repeater {
+                model: root.quickSnapModel ? root.quickSnapModel.tiles : []
+                delegate: Rectangle {
+                    x: modelData.x
+                    y: modelData.y
+                    width: modelData.width
+                    height: modelData.height
+                    radius: 13
+                    color: modelData.highlighted ? Qt.rgba(0.24, 0.68, 0.91, 0.38) : Qt.rgba(0.12, 0.14, 0.18, 0.62)
+                    border.width: modelData.highlighted ? 2.5 : 1.5
+                    border.color: modelData.highlighted ? Qt.rgba(0.45, 0.80, 0.98, 0.98) : Qt.rgba(0.24, 0.68, 0.91, 0.6)
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: modelData.keyLabel
+                        color: "#ffffff"
+                        font.pixelSize: 22
+                        font.bold: true
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        onClicked: function(mouse) {
+                            if (!root.engine) return
+                            if (mouse.button === Qt.RightButton) {
+                                root.engine.quickSnapCancel()
+                                return
+                            }
+                            var shiftHeld = (mouse.modifiers & Qt.ShiftModifier) !== 0
+                            root.engine.quickSnapSelectTileIndex(modelData.displayIndex, shiftHeld)
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 18
+                width: Math.min(parent.width - 32, qsHudLabel.implicitWidth + 32)
+                height: 34
+                radius: 17
+                color: Qt.rgba(0.08, 0.09, 0.12, 0.92)
+                border.width: 1
+                border.color: Qt.rgba(0.38, 0.63, 0.92, 0.75)
+
+                Text {
+                    id: qsHudLabel
+                    anchors.centerIn: parent
+                    color: "#ffffff"
+                    font.pixelSize: 12
+                    text: root.quickSnapModel
+                        ? ((root.quickSnapModel.windowAppName ? root.quickSnapModel.windowAppName + "  •  " : "") +
+                           root.quickSnapModel.layoutName + "  •  " + root.quickSnapModel.hintText)
+                        : ""
+                }
+            }
+        }
+    }
+
     // Translucent Drag-to-Snap Overlay Window
     QtWindow.Window {
         id: overlayWindow
         visible: root.overlayModel !== null
+        opacity: root.overlayModel ? root.overlayModel.overlayOpacity : 1.0
         flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowTransparentForInput | Qt.BypassWindowManagerHint
         color: "transparent"
         x: root.overlayModel ? root.overlayModel.display.workArea.x : 0
