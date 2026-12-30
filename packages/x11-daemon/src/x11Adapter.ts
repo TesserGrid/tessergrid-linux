@@ -11,7 +11,9 @@ import type { NodePresetStore } from "@tessergrid/grid-core/node";
 import {
   applyX11FrameExtents,
   normalizeX11ClientFrame,
+  normalizeX11WindowId,
   parseActiveWindowId,
+  parseClientListStacking,
   parseFrameExtents,
   parseNetWorkarea,
   parseWmClass,
@@ -102,6 +104,11 @@ export class X11CompositorAdapter implements CompositorAdapter {
     const targetDisplay = displays.find((d) => d.id === displayID);
     const currentDeskRaw = runCmd("xprop", ["-root", "_NET_CURRENT_DESKTOP"]);
     const currentDesk = currentDeskRaw ? parseXpropCardinal(currentDeskRaw) : null;
+    const stackingRaw = runCmd("xprop", ["-root", "_NET_CLIENT_LIST_STACKING"]);
+    const stackingOrder = stackingRaw ? parseClientListStacking(stackingRaw) : [];
+    const stackingRank = new Map<string, number>();
+    stackingOrder.forEach((id, idx) => stackingRank.set(id, idx));
+
     const listRaw = runCmd("wmctrl", ["-lxG"]);
     if (!listRaw) return [];
 
@@ -112,7 +119,7 @@ export class X11CompositorAdapter implements CompositorAdapter {
       // wmctrl -lxG: <winID> <desktop> <x> <y> <w> <h> <wm_class> <host> <title...>
       const parts = trimmed.split(/\s+/);
       if (parts.length < 8) continue;
-      const winID = parts[0]!;
+      const winID = normalizeX11WindowId(parts[0]!);
       const desktop = Number.parseInt(parts[1]!, 10);
       if (desktop === -1) continue;
       if (currentDesk !== null && desktop !== currentDesk) continue;
@@ -138,9 +145,22 @@ export class X11CompositorAdapter implements CompositorAdapter {
         frame: { x, y, width, height },
         isMovable: true,
         isResizable: true,
+        isStandardWindow: true,
+      });
+    }
+    if (stackingRank.size > 0) {
+      results.sort((a, b) => {
+        const rankA = stackingRank.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+        const rankB = stackingRank.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+        return rankA - rankB;
       });
     }
     return results;
+  }
+
+  focusWindow(windowID: string): boolean {
+    const activated = runCmd("wmctrl", ["-i", "-a", windowID]);
+    return activated !== null;
   }
 
   getWindowFrame(windowID: string): Rect | null {

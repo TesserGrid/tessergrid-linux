@@ -70,7 +70,7 @@ import {
   upsertWindowRule,
 } from "@tessergrid/grid-core";
 
-const FALLBACK_VERSION = "0.2.2";
+const FALLBACK_VERSION = "0.3.0";
 const DYNAMIC_SHORTCUT_SLOTS = 12;
 const KEY_ESCAPE = 0xff1b;
 
@@ -444,6 +444,24 @@ export default class TesserGridPreferences extends ExtensionPreferences {
       });
     });
     dragGroup.add(unsnapRow);
+
+    const automaticTilingRow = new Adw.SwitchRow({
+      title: escapeMarkup(t("Automatically Tile Windows")),
+      subtitle: escapeMarkup(
+        t(
+          "Keep the current arrangement until a window opens, closes, minimizes, or returns. Then use the current grid, leaving tiles occupied by app rules alone.",
+        ),
+      ),
+      active: state.settings.automaticTiling,
+    });
+    automaticTilingRow.connect("notify::active", () => {
+      if (suppressSignals) return;
+      saveState({
+        ...state,
+        settings: { ...state.settings, automaticTiling: automaticTilingRow.active },
+      });
+    });
+    dragGroup.add(automaticTilingRow);
 
     const edgeSnapRow = new Adw.SwitchRow({
       title: escapeMarkup(t("Drag-to-edge snapping (top = grid, sides = halves)")),
@@ -3071,6 +3089,7 @@ export default class TesserGridPreferences extends ExtensionPreferences {
               "Resizing an interior edge realigns adjacent snapped windows in real time.";
             lockRow.active = resetState.settings.lockGridLayout;
             unsnapRow.active = resetState.settings.restoreSizeOnUnsnap;
+            automaticTilingRow.active = resetState.settings.automaticTiling;
             edgeSnapRow.active = resetState.settings.enableEdgeSnapping;
             delaySpinRow.value = resetState.settings.dragActivationDelayMs;
             opacitySpinRow.value = Math.round(resetState.settings.overlayOpacity * 100);

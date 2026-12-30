@@ -20,6 +20,8 @@ Item {
     property var toastDisplay: null
     property var activeMoveWindow: null
     property var activeResizeWindow: null
+    property var pendingAutoTileCallback: null
+    property int autoTileTimerToken: 0
 
     function toRect(r) {
         return { x: r.x, y: r.y, width: r.width, height: r.height }
@@ -35,7 +37,8 @@ Item {
             title: String(win.caption || ""),
             frame: toRect(win.frameGeometry),
             isMovable: Boolean(win.moveable),
-            isResizable: Boolean(win.resizeable)
+            isResizable: Boolean(win.resizeable),
+            isStandardWindow: Boolean(win.normalWindow)
         }
     }
 
@@ -238,6 +241,11 @@ Item {
             delete windowMap[id]
             if (engine) engine.onWindowClosed(id)
         })
+        if (win.minimizedChanged) {
+            win.minimizedChanged.connect(function() {
+                if (engine) engine.notifyWindowMembershipChanged()
+            })
+        }
     }
 
     function syncConfig() {
@@ -257,6 +265,7 @@ Item {
             showVisualFeedback: KWin.readConfig("showVisualFeedback", true),
             overlayOpacity: Number(KWin.readConfig("overlayOpacity", 100)) / 100.0,
             autoRealignOnDisplayChange: KWin.readConfig("autoRealignOnDisplayChange", true),
+            automaticTiling: KWin.readConfig("automaticTiling", false),
             followWindowToDesktop: KWin.readConfig("followWindowToDesktop", true),
             realignWindowOnDesktopMove: KWin.readConfig("realignWindowOnDesktopMove", true),
             showWorkspaceNameInMenuBar: KWin.readConfig("showWorkspaceNameInMenuBar", false),
@@ -275,6 +284,30 @@ Item {
             getWorkspaces: readAllWorkspaces,
             getFocusedWindow: function() { return managedFromKWin(Workspace.activeWindow) },
             getVisibleWindows: readVisibleWindowsOnDisplay,
+            focusWindow: function(id) {
+                var w = windowMap[id]
+                if (!w) return false
+                if (w.minimized) w.minimized = false
+                Workspace.activeWindow = w
+                return Workspace.activeWindow === w
+            },
+            scheduleTimer: function(delayMs, callback) {
+                autoTileTimerToken += 1
+                var token = autoTileTimerToken
+                pendingAutoTileCallback = callback
+                autoTileDebounceTimer.interval = Math.max(1, Number(delayMs) || 300)
+                autoTileDebounceTimer.restart()
+                return token
+            },
+            cancelTimer: function(handle) {
+                if (handle === autoTileTimerToken) {
+                    autoTileDebounceTimer.stop()
+                    pendingAutoTileCallback = null
+                }
+            },
+            isPointerDragActive: function() {
+                return activeMoveWindow !== null || activeResizeWindow !== null
+            },
             getWindowFrame: function(id) {
                 var w = windowMap[id]
                 return w ? toRect(w.frameGeometry) : null
@@ -332,14 +365,26 @@ Item {
             if (engine && win && win.normalWindow && !win.minimized && !win.fullScreen) {
                 var m = managedFromKWin(win)
                 if (m) engine.applyMatchingRuleToWindow(m)
+                engine.notifyWindowMembershipChanged()
             }
         })
         if (Workspace.screensChanged) {
             Workspace.screensChanged.connect(function() {
-                if (engine) engine.realignAllDisplays()
+                if (engine) engine.onDisplaysChanged()
+            })
+        }
+        if (Workspace.currentDesktopChanged) {
+            Workspace.currentDesktopChanged.connect(function() {
+                if (engine) engine.onActiveWorkspaceChanged()
             })
         }
         Options.configChanged.connect(syncConfig)
+    }
+
+    Component.onDestruction: {
+        autoTileDebounceTimer.stop()
+        pendingAutoTileCallback = null
+        if (engine) engine.dispose()
     }
 
     // Declarative KWin 6 ShortcutHandler instances (appear in KDE System Settings -> Shortcuts -> KWin)
@@ -401,6 +446,17 @@ Item {
         onTriggered: {
             root.toastTitle = ""
             root.toastSubtitle = ""
+        }
+    }
+
+    Timer {
+        id: autoTileDebounceTimer
+        interval: 300
+        repeat: false
+        onTriggered: {
+            var cb = root.pendingAutoTileCallback
+            root.pendingAutoTileCallback = null
+            if (cb) cb()
         }
     }
 

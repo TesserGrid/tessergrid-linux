@@ -15,6 +15,7 @@ ColumnLayout {
     property alias cfg_lockGridLayout: lockGridCheck.checked
     property alias cfg_isPaused: pauseCheck.checked
     property alias cfg_restoreSizeOnUnsnap: unsnapCheck.checked
+    property alias cfg_automaticTiling: automaticTilingCheck.checked
     property alias cfg_enableEdgeSnapping: edgeSnapCheck.checked
     property alias cfg_dragActivationDelayMs: delaySpin.value
     property alias cfg_showVisualFeedback: visualFeedbackCheck.checked
@@ -29,7 +30,7 @@ ColumnLayout {
     property alias cfg_windowRulesJson: windowRulesField.text
 
     property bool updateBusy: false
-    property string currentVersion: "0.2.2"
+    property string currentVersion: "0.3.0"
     property string updateStatusText: ""
     property string availableTag: ""
     property string availableDownloadUrl: ""
@@ -156,6 +157,13 @@ ColumnLayout {
     CheckBox {
         id: unsnapCheck
         text: "Restore Original Window Size on Drag (Unsnap)"
+    }
+
+    CheckBox {
+        id: automaticTilingCheck
+        text: "Automatically Tile Windows"
+        ToolTip.visible: hovered
+        ToolTip.text: "Keep the current arrangement until a window opens, closes, minimizes, or returns. Then use the current grid, leaving tiles occupied by app rules alone."
     }
 
     CheckBox {
@@ -415,6 +423,7 @@ ColumnLayout {
             linkedResizeCheck.checked = true
             lockGridCheck.checked = false
             unsnapCheck.checked = true
+            automaticTilingCheck.checked = false
             edgeSnapCheck.checked = false
             delaySpin.value = 0
             visualFeedbackCheck.checked = true

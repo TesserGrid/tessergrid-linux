@@ -254,7 +254,14 @@ describe("Pass 2: TesserGridController Stateful Runtime", () => {
     run("togglePause");
     run("togglePause"); // Resume
 
-    // Verify all 38 shortcut actions were exercised
+    // v0.3.0 actions: Directional focus & Dwindle tiling
+    run("focusLeft");
+    run("focusRight");
+    run("focusUp");
+    run("focusDown");
+    run("tileDwindle");
+
+    // Verify all 43 shortcut actions were exercised
     expect(exercised.size).toBe(ALL_SHORTCUT_ACTIONS.length);
     for (const action of ALL_SHORTCUT_ACTIONS) {
       expect(exercised.has(action)).toBe(true);

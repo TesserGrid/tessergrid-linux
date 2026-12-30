@@ -231,8 +231,8 @@ describe("macOS v0.2.2 parity — Geometry, Schema v4, Rules, and Controller", (
     });
   });
 
-  it("supports all 38 shortcut actions, numpad/function labels, and schema v4 migration seeding", () => {
-    expect(ALL_SHORTCUT_ACTIONS.length).toBe(38);
+  it("supports all 43 shortcut actions, numpad/function labels, and schema v4 migration seeding", () => {
+    expect(ALL_SHORTCUT_ACTIONS.length).toBe(43);
     expect(displayKeyLabel("KP_0")).toBe("Num 0");
     expect(displayKeyLabel("KP_Enter")).toBe("Num Enter");
     expect(displayKeyLabel("F12")).toBe("F12");

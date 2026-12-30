@@ -155,6 +155,8 @@ export interface AppSettings {
   readonly overlayOpacity: number;
   /** Whether to automatically realign snapped windows when display geometry or panel struts change. */
   readonly autoRealignOnDisplayChange: boolean;
+  /** Whether to automatically tile standard windows on each affected display when windows open, close, minimize, or return. */
+  readonly automaticTiling: boolean;
   /** Opt-in automatic update checks against GitHub Releases (at most once per 24 hours; off by default). */
   readonly checkForUpdatesAutomatically: boolean;
   /** When `true`, focus switches to the destination Desktop after moving a window to another Desktop/workspace. */
@@ -216,6 +218,7 @@ export function createDefaultAppSettings(
     showVisualFeedback: overrides.showVisualFeedback ?? true,
     overlayOpacity: sanitizeOverlayOpacity(overrides.overlayOpacity ?? 1.0),
     autoRealignOnDisplayChange: overrides.autoRealignOnDisplayChange ?? true,
+    automaticTiling: overrides.automaticTiling ?? false,
     checkForUpdatesAutomatically: overrides.checkForUpdatesAutomatically ?? false,
     followWindowToDesktop: overrides.followWindowToDesktop ?? true,
     realignWindowOnDesktopMove: overrides.realignWindowOnDesktopMove ?? true,
@@ -316,6 +319,8 @@ export function decodeAppSettings(raw: unknown): AppSettings {
       typeof obj.autoRealignOnDisplayChange === "boolean"
         ? obj.autoRealignOnDisplayChange
         : true,
+    automaticTiling:
+      typeof obj.automaticTiling === "boolean" ? obj.automaticTiling : false,
     checkForUpdatesAutomatically:
       typeof obj.checkForUpdatesAutomatically === "boolean"
         ? obj.checkForUpdatesAutomatically

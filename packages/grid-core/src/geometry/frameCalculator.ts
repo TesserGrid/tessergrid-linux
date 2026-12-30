@@ -11,6 +11,7 @@ import {
   type GridLayout,
   clampSpanToLayout,
   clampTargetToLayout,
+  createMosaicLayout,
   getColumnCount,
   getFullGridTarget,
   getRowCount,
@@ -24,7 +25,14 @@ import {
   regularTarget,
   snapTargetContainsTile,
 } from "../models/gridTile.js";
-import { type SplitNode, type TrackAxis, isLeafNode } from "../models/splitNode.js";
+import {
+  MAX_SPLIT_TREE_DEPTH,
+  type SplitNode,
+  type TrackAxis,
+  isLeafNode,
+  leafNode,
+  splitNode,
+} from "../models/splitNode.js";
 import {
   type Rect,
   type Size,
@@ -488,6 +496,104 @@ function directionalScore(origin: Rect, candidate: Rect, direction: GridDirectio
       return primaryGap * 4.0 + (overlap > 0 ? perp * 0.25 : perp * 2.0 + 500);
     }
   }
+}
+
+function significantlyOverlaps(lhs: Rect, rhs: Rect, tolerance = 4.0): boolean {
+  const inter = rectIntersection(lhs, rhs);
+  return inter !== null && inter.width > tolerance && inter.height > tolerance;
+}
+
+/**
+ * Selects the best neighbor frame index in `direction` from `origin`.
+ * Expects frames in front-to-back z-order to break ties.
+ * Separates meaningfully overlapping background windows from adjacent/separate windows
+ * while tolerating minor edge rounding overlaps (<= 4 px/pt).
+ */
+export function neighborIndex(
+  origin: Rect,
+  direction: GridDirection,
+  frames: readonly Rect[],
+): number | null {
+  const originRect = standardizeRect(origin);
+  const standardizedFrames = frames.map(standardizeRect);
+
+  let bestIndex: number | null = null;
+  let bestOverlaps = true;
+  let bestScore = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < standardizedFrames.length; i += 1) {
+    const frame = standardizedFrames[i]!;
+    const inDirection =
+      (direction === "left" && rectMidX(frame) < rectMinX(originRect) + 2) ||
+      (direction === "right" && rectMidX(frame) > rectMaxX(originRect) - 2) ||
+      (direction === "up" && rectMidY(frame) < rectMinY(originRect) + 2) ||
+      (direction === "down" && rectMidY(frame) > rectMaxY(originRect) - 2);
+    if (!inDirection) continue;
+
+    const overlaps = significantlyOverlaps(originRect, frame);
+    const score = directionalScore(originRect, frame, direction);
+
+    if (bestIndex === null) {
+      bestIndex = i;
+      bestOverlaps = overlaps;
+      bestScore = score;
+    } else if (overlaps !== bestOverlaps) {
+      if (!overlaps) {
+        bestIndex = i;
+        bestOverlaps = overlaps;
+        bestScore = score;
+      }
+    } else if (score < bestScore) {
+      bestIndex = i;
+      bestOverlaps = overlaps;
+      bestScore = score;
+    }
+  }
+
+  return bestIndex;
+}
+
+/**
+ * Builds a one-shot Dwindle mosaic layout alternating half-splits starting from `bounds`' longer axis
+ * (vertical column split on landscape, horizontal row split on portrait), preserving `layout`'s
+ * `outerMargin` and `cellGap` without mutating `layout`.
+ * Returns `null` when `windowCount` is `< 1`, exceeds `MAX_SPLIT_TREE_DEPTH + 1` (13), or any
+ * resulting tile would be smaller than `80 × 80`.
+ */
+export function dwindleLayout(
+  layout: GridLayout,
+  windowCount: number,
+  bounds: Rect,
+): GridLayout | null {
+  if (!Number.isInteger(windowCount) || windowCount < 1 || windowCount > MAX_SPLIT_TREE_DEPTH + 1) {
+    return null;
+  }
+  const rect = standardizeRect(bounds);
+  if (rect.width <= 0 || rect.height <= 0) {
+    return null;
+  }
+
+  const startWithRow = rect.height > rect.width;
+  let root: SplitNode = leafNode();
+  for (let depth = windowCount - 2; depth >= 0; depth -= 1) {
+    const axis: TrackAxis = (depth % 2 === 0) !== startWithRow ? "column" : "row";
+    root = splitNode(axis, 0.5, leafNode(), root);
+  }
+
+  const candidate = createMosaicLayout({
+    name: "Dwindle",
+    root,
+    outerMargin: layout.outerMargin,
+    cellGap: layout.cellGap,
+  });
+  const tiles = resolveTiles(candidate, rect);
+  if (
+    tiles.length !== windowCount ||
+    !tiles.every((tile) => tile.rect.width >= 80 && tile.rect.height >= 80)
+  ) {
+    return null;
+  }
+  return candidate;
 }
 
 function bestDirectionalTile(

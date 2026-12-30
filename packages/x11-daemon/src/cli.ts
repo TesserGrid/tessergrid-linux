@@ -31,7 +31,7 @@ import {
 import { NodePresetStore } from "@tessergrid/grid-core/node";
 import { X11CompositorAdapter } from "./x11Adapter.js";
 
-const CLI_VERSION = "0.2.2";
+const CLI_VERSION = "0.3.0";
 
 function isDirection(raw: string | undefined): raw is GridDirection {
   return raw === "left" || raw === "right" || raw === "up" || raw === "down";
@@ -65,6 +65,16 @@ export async function runCli(argv: string[]): Promise<number> {
       controller.swapFrontWindow(arg1);
       return 0;
 
+    case "focus": {
+      if (!isDirection(arg1)) return printUsage();
+      const result = await controller.focusNeighbor(arg1, false);
+      if (result === "failed") {
+        console.error("Unable to Focus Window");
+        return 1;
+      }
+      return 0;
+    }
+
     case "half":
       if (!isDirection(arg1)) return printUsage();
       controller.snapFrontWindowHalf(arg1);
@@ -93,6 +103,23 @@ export async function runCli(argv: string[]): Promise<number> {
     case "tile-all": {
       const count = controller.tileAllOpenWindows();
       console.log(`Tiled ${count} window(s).`);
+      return 0;
+    }
+
+    case "tile-dwindle": {
+      const count = controller.tileAllOpenWindows(false, true);
+      console.log(`Tiled ${count} window(s) with Dwindle.`);
+      return 0;
+    }
+
+    case "auto-tile":
+    case "toggle-auto-tile": {
+      let next = !controller.automaticTiling;
+      if (arg1 === "on" || arg1 === "true" || arg1 === "1") next = true;
+      else if (arg1 === "off" || arg1 === "false" || arg1 === "0") next = false;
+      else if (arg1 !== undefined) return printUsage();
+      controller.setAutomaticTiling(next);
+      console.log(next ? "Automatically Tile Windows: enabled" : "Automatically Tile Windows: disabled");
       return 0;
     }
 
@@ -436,7 +463,7 @@ export async function runCli(argv: string[]): Promise<number> {
       console.log(`Workspace: ${activeLabel}`);
       console.log(`App Workspaces: ${controller.logicalWorkspaces.length}`);
       console.log(
-        `Options: Drag Trigger=${dragTriggerDisplayName(s.dragTrigger)}, Sweep Key=${sweepModifierDisplayName(s.sweepModifier)}, Locked=${s.lockGridLayout ? "yes" : "no"}`,
+        `Options: Drag Trigger=${dragTriggerDisplayName(s.dragTrigger)}, Sweep Key=${sweepModifierDisplayName(s.sweepModifier)}, Locked=${s.lockGridLayout ? "yes" : "no"}, Auto-Tile=${s.automaticTiling ? "on" : "off"}`,
       );
       console.log(`Layouts: ${defaults.length} Default, ${customs.length} Custom`);
       console.log(`Displays: ${displays.length}`);
@@ -631,6 +658,7 @@ function printUsage(): number {
 
 Commands:
   move <left|right|up|down>              Move focused window to adjacent grid cell/tile
+  focus <left|right|up|down>             Focus adjacent visible window on current display
   swap <left|right|up|down>              Swap focused window with adjacent window
   expand <left|right|up|down>            Expand focused window span in direction
   shrink <left|right|up|down>            Shrink focused window span
@@ -639,6 +667,8 @@ Commands:
   tile <1..36>                           Snap focused window to 1-based tile index
   center                                 Center focused window on active display
   tile-all                               Auto-tile all open windows on active display
+  tile-dwindle                           Tile visible windows with one-shot Dwindle split layout
+  auto-tile [on|off]                     Toggle or set opt-in automatic window tiling
   next-display | prev-display            Move focused window to adjacent monitor
   move-desktop <index|id|next|prev>      Move focused window to a Desktop
   send-to-workspace <name|id>            Send focused window's app to an App Workspace

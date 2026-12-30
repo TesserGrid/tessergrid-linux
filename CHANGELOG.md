@@ -2,6 +2,21 @@
 
 All notable changes to **TesserGrid for Linux** will be documented in this file.
 
+## [0.3.0] - 2026-12-30
+
+### Added
+- **Directional Window Focus (macOS v0.3.0 Parity)**:
+  - Focus adjacent visible, resizable standard windows on the current display (`Focus Left`, `Focus Right`, `Focus Up`, `Focus Down`) without rearranging any windows via the GNOME top-bar **Snap Front Window → Focus Window** submenu, Settings → Shortcuts (new **Focus Window** category right below **Move Window**, unassigned by default), KWin shortcuts, or `tessergrid-x11 focus <left|right|up|down>`.
+  - Added `neighborIndex` in `@tessergrid/grid-core` with 4 px edge-overlap tolerance (preventing 1–4 px rounding/flush overlaps from skipping adjacent windows), directional distance scoring, and front-to-back tie-breaking.
+  - Added serialized focus execution with activation settle verification (`MetaWindow.activate()` on GNOME, KWin activeWindow, `wmctrl -i -a` on X11), in-flight + queued cancellation on Pause, quiet no-op at display edges, and failure toast only when activation actually fails.
+- **Tile Windows with Dwindle**:
+  - One-shot **Tile Windows with Dwindle** action in the GNOME top-bar menu, Settings → Shortcuts → **Quick Snap** (unassigned by default), KWin shortcuts, and `tessergrid-x11 tile-dwindle`.
+  - Added `dwindleLayout` in `@tessergrid/grid-core` generating an alternating half-split mosaic starting from the display's longer axis (`column` on landscape, `row` on portrait), preserving active margins and gaps without mutating the saved grid, guarding `> 13` windows or tiles `< 80 × 80`, clearing temporary snapped state while keeping Undo history, and reporting partial placement counts (`Tiled X of Y Windows`).
+- **Opt-In Automatic Window Tiling**:
+  - Added persisted `automaticTiling` (default `false`) in `AppSettings`, exposed as **Automatically Tile Windows** in GNOME Preferences → General + top-bar menu, KWin config, and `tessergrid-x11 auto-tile [on|off]` / `toggle-auto-tile`.
+  - Observes standard-window lifecycle events (open, close, minimize, restore) across GNOME Shell and KWin with 300 ms debounced per-display/workspace membership reflow, preserving current arrangements on enable, resume, cross-display move, display/workspace switch, and Grid Editor close; deferring during drags, Grid Editor, and Quick Snap Overlay; skipping excluded apps; and reserving per-app rule tiles with 4 px spillover tolerance.
+- **Localization & Tests**: Added complete Brazilian Portuguese (`pt-BR`) translations for all new actions, settings, and toast messages, unified case-insensitive Excluded Apps matching, and expanded the Vitest suite to **97 passing tests across 17 files** (`v030Features.test.ts`).
+
 ## [0.2.2] - 2026-12-29
 
 ### Added

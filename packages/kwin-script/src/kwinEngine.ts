@@ -4,6 +4,8 @@ import {
   type CompositorAdapter,
   type CreateLogicalWorkspaceInput,
   type DisplayInfo,
+  type FocusNeighborResult,
+  type GridDirection,
   GridEditorSession,
   type GridLayout,
   type LogicalWorkspace,
@@ -65,8 +67,12 @@ export interface KWinHostBridge {
   getWorkspaces?(displayID?: string): WorkspaceInfo[];
   getFocusedWindow(): ManagedWindowInfo | null;
   getVisibleWindows?(displayID: string): ManagedWindowInfo[];
+  focusWindow?(windowID: string): boolean | Promise<boolean>;
   getWindowFrame(windowID: string): Rect | null;
   setWindowFrame(windowID: string, frame: Rect): boolean;
+  scheduleTimer?(delayMs: number, callback: () => void): unknown;
+  cancelTimer?(handle: unknown): void;
+  isPointerDragActive?(): boolean;
   switchToWorkspace?(spaceID: string): boolean;
   moveWindowToWorkspace?(windowID: string, spaceID: string, follow: boolean): boolean;
   applyWorkspaceAppVisibility?(
@@ -641,8 +647,16 @@ export function createKWinEngine(
     getWorkspaces: (displayID) => host.getWorkspaces?.(displayID) ?? [],
     getFocusedWindow: () => host.getFocusedWindow(),
     getVisibleWindows: (displayID) => host.getVisibleWindows?.(displayID) ?? [],
+    focusWindow: host.focusWindow ? (windowID) => host.focusWindow!(windowID) : undefined,
     getWindowFrame: (windowID) => host.getWindowFrame(windowID),
     setWindowFrame: (windowID, frame) => host.setWindowFrame(windowID, frame),
+    scheduleTimer: host.scheduleTimer
+      ? (delayMs, callback) => host.scheduleTimer!(delayMs, callback)
+      : undefined,
+    cancelTimer: host.cancelTimer ? (handle) => host.cancelTimer!(handle) : undefined,
+    isPointerDragActive: host.isPointerDragActive
+      ? () => host.isPointerDragActive!()
+      : undefined,
     switchToWorkspace: (spaceID) => host.switchToWorkspace?.(spaceID) ?? false,
     moveWindowToWorkspace: (windowID, spaceID, follow) =>
       host.moveWindowToWorkspace?.(windowID, spaceID, follow) ?? false,
@@ -769,6 +783,7 @@ export function createKWinEngine(
       showVisualFeedback?: boolean;
       overlayOpacity?: number;
       autoRealignOnDisplayChange?: boolean;
+      automaticTiling?: boolean;
       followWindowToDesktop?: boolean;
       realignWindowOnDesktopMove?: boolean;
       showWorkspaceNameInMenuBar?: boolean;
@@ -904,6 +919,8 @@ export function createKWinEngine(
                 : current.settings.overlayOpacity,
             autoRealignOnDisplayChange:
               cfg.autoRealignOnDisplayChange ?? current.settings.autoRealignOnDisplayChange,
+            automaticTiling:
+              cfg.automaticTiling ?? current.settings.automaticTiling,
             followWindowToDesktop:
               cfg.followWindowToDesktop ?? current.settings.followWindowToDesktop,
             realignWindowOnDesktopMove:
@@ -964,6 +981,27 @@ export function createKWinEngine(
     },
     realignAllDisplays(): void {
       controller.realignAllDisplays();
+    },
+    onDisplaysChanged(): void {
+      controller.onDisplaysChanged();
+    },
+    onActiveWorkspaceChanged(): void {
+      controller.onActiveWorkspaceChanged();
+    },
+    notifyWindowMembershipChanged(): void {
+      controller.notifyWindowMembershipChanged();
+    },
+    setAutomaticTiling(enabled: boolean): void {
+      controller.setAutomaticTiling(enabled);
+    },
+    focusNeighbor(direction: GridDirection, showFeedback = true): Promise<FocusNeighborResult> {
+      return controller.focusNeighbor(direction, showFeedback);
+    },
+    tileWindowsWithDwindle(showFeedback = true): number {
+      return controller.tileAllOpenWindows(showFeedback, true);
+    },
+    dispose(): void {
+      controller.dispose();
     },
     quickSnapKey(key: string, shiftHeld: boolean): boolean {
       if (!quickSnapState) return false;

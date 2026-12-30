@@ -1,6 +1,6 @@
 {
   "name": "@tessergrid/grid-core",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "type": "module",
   "description": "Platform-independent grid layout models, split-tree mosaic math, hit-testing, linked-resize calculations, and cross-platform JSON persistence for TesserGrid.",
   "license": "GPL-3.0-only",

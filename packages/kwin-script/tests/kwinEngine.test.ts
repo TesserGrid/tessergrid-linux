@@ -99,13 +99,16 @@ describe("KWinEngine (v0.1.6 parity)", () => {
     expect(lastEditor!.snapRulerTicks).toHaveLength(0);
   });
 
-  it("exposes all 38 KWin shortcut specs, falls back on corrupt JSON, and drives drag overlay + mosaic editor VMs", () => {
+  it("exposes all 43 KWin shortcut specs, falls back on corrupt JSON, and drives drag overlay + mosaic editor VMs", () => {
     const specs = getKWinShortcutSpecs();
-    expect(specs).toHaveLength(38);
+    expect(specs).toHaveLength(43);
     expect(specs.every((s) => s.id.startsWith("tessergrid_") && s.title.startsWith("TesserGrid: "))).toBe(true);
     expect(specs.find((s) => s.action === "quickSnapOverlay")?.defaultKey).toBe("Alt+Meta+Space");
     expect(specs.find((s) => s.action === "centerWindow")?.defaultKey).toBe("Alt+Meta+C");
     expect(specs.find((s) => s.action === "cyclePreviousLayout")?.defaultKey).toBe("Alt+Meta+[");
+    for (const unbound of ["focusLeft", "focusRight", "focusUp", "focusDown", "tileDwindle"] as const) {
+      expect(specs.find((s) => s.action === unbound)?.defaultKey).toBe("");
+    }
 
     let lastOverlay: KWinOverlayViewModel | null = null;
     let lastEditor: KWinEditorViewModel | null = null;
@@ -263,5 +266,72 @@ describe("KWinEngine (v0.1.6 parity)", () => {
     });
     expect(engine.getState().spaceNames).toEqual({});
     expect(engine.getState().logicalWorkspaces).toEqual([]);
+  });
+
+  it("supports v0.3.0 directional focus, Dwindle tiling, and automaticTiling KConfig override", async () => {
+    const frames = new Map([
+      ["w1", { x: 0, y: 0, width: 780, height: 880 }],
+      ["w2", { x: 800, y: 0, width: 780, height: 880 }],
+    ]);
+    let focusedID = "w1";
+    const focusedCalls: string[] = [];
+    const toasts: Array<{ title: string; subtitle: string }> = [];
+
+    const host: KWinHostBridge = {
+      getDisplays: () => [
+        {
+          id: "screen-0",
+          name: "DP-1",
+          isPrimary: true,
+          frame: { x: 0, y: 0, width: 1600, height: 900 },
+          workArea: { x: 0, y: 0, width: 1600, height: 900 },
+        },
+      ],
+      getActiveWorkspace: () => ({ id: "desktop-1", index: 0, name: "Desktop 1", isCurrent: true }),
+      getFocusedWindow: () => ({
+        id: focusedID,
+        appID: "konsole",
+        title: focusedID,
+        frame: frames.get(focusedID)!,
+        isResizable: true,
+        isStandardWindow: true,
+      }),
+      getVisibleWindows: () =>
+        Array.from(frames.entries()).map(([id, frame]) => ({
+          id,
+          appID: "konsole",
+          title: id,
+          frame,
+          isResizable: true,
+          isStandardWindow: true,
+        })),
+      focusWindow: (id) => {
+        focusedCalls.push(id);
+        focusedID = id;
+        return true;
+      },
+      getWindowFrame: (id) => frames.get(id) ?? null,
+      setWindowFrame: (id, frame) => {
+        frames.set(id, frame);
+        return true;
+      },
+      saveWorkspaceStateJson: () => {},
+      onOverlayChanged: () => {},
+      onToast: (_d, title, subtitle) => toasts.push({ title, subtitle }),
+      onEditorChanged: () => {},
+    };
+
+    const engine = createKWinEngine("", host);
+    expect(engine.getState().settings.automaticTiling).toBe(false);
+    engine.applyKConfigOverrides({ automaticTiling: true });
+    expect(engine.getState().settings.automaticTiling).toBe(true);
+
+    expect(await engine.focusNeighbor("right", true)).toBe("focused");
+    expect(focusedCalls).toEqual(["w2"]);
+    expect(focusedID).toBe("w2");
+
+    expect(engine.tileWindowsWithDwindle(true)).toBe(2);
+    expect(toasts.at(-1)?.subtitle).toBe("Dwindle");
+    engine.dispose();
   });
 });

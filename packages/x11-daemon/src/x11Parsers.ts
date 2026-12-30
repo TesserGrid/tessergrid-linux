@@ -72,14 +72,38 @@ export function parseXpropCardinal(output: string): number | null {
 }
 
 /**
+ * Normalizes an X11 hexadecimal window ID (e.g. `"0x03a00007"` -> `"0x3a00007"`) so IDs from
+ * `xprop` and `wmctrl` compare equal.
+ */
+export function normalizeX11WindowId(raw: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  const parsed = Number.parseInt(trimmed, 16);
+  if (!Number.isFinite(parsed) || parsed < 0) return trimmed;
+  return `0x${parsed.toString(16)}`;
+}
+
+/**
  * Parses `xprop -root _NET_ACTIVE_WINDOW`.
  * Example: `_NET_ACTIVE_WINDOW(WINDOW): window id # 0x3a00007`
  */
 export function parseActiveWindowId(output: string): string | null {
   const match = /0x[0-9a-fA-F]+/.exec(output);
   if (!match) return null;
-  const hex = match[0]!.toLowerCase();
-  return hex === "0x0" ? null : hex;
+  const normalized = normalizeX11WindowId(match[0]!);
+  return normalized === "0x0" ? null : normalized;
+}
+
+/**
+ * Parses `xprop -root _NET_CLIENT_LIST_STACKING` into normalized window IDs ordered front-to-back.
+ * EWMH reports `_NET_CLIENT_LIST_STACKING` bottom-to-top, so we reverse the list.
+ */
+export function parseClientListStacking(output: string): string[] {
+  const eqIdx = output.indexOf("#");
+  const slice = eqIdx !== -1 ? output.slice(eqIdx + 1) : output;
+  const ids = Array.from(slice.matchAll(/0x[0-9a-fA-F]+/g))
+    .map((m) => normalizeX11WindowId(m[0]!))
+    .filter((id) => id !== "0x0");
+  return ids.reverse();
 }
 
 /**

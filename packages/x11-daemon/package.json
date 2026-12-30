@@ -1,6 +1,6 @@
 {
   "name": "@tessergrid/x11-daemon",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "type": "module",
   "description": "TesserGrid standalone X11 window manager CLI & EWMH adapter (XFCE, Cinnamon, MATE, Openbox) powered by @tessergrid/grid-core.",
   "license": "GPL-3.0-only",

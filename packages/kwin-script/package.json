@@ -1,6 +1,6 @@
 {
   "name": "@tessergrid/kwin-script",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "type": "module",
   "description": "TesserGrid KDE Plasma 6 KWin script (Wayland & X11) powered by @tessergrid/grid-core.",
   "license": "GPL-3.0-only",

@@ -100,6 +100,7 @@ export default class TesserGridExtension extends Extension {
 
   private readonly windowRefs = new Map<string, Meta.MetaWindow>();
   private readonly windowUnmanagedSignals = new Map<string, number>();
+  private readonly windowMinimizedSignals = new Map<string, number>();
   private readonly activeDynamicBindingSpecs = new Map<string, string>();
   private lastPublishedRuntimeContext = "";
   private isMenuOpen = false;
@@ -138,7 +139,7 @@ export default class TesserGridExtension extends Extension {
     this.publishRuntimeContext();
 
     this.monitorsChangedSignalID = Main.layoutManager.connect("monitors-changed", () => {
-      this.controller?.realignAllDisplays();
+      this.controller?.onDisplaysChanged();
       this.updatePanelWorkspaceLabel();
       this.publishRuntimeContext();
     });
@@ -147,6 +148,7 @@ export default class TesserGridExtension extends Extension {
       (_display: unknown, metaWindow: unknown) => {
         const win = metaWindow as Meta.MetaWindow | null;
         if (!win || !this.controller) return;
+        this.toManagedWindow(win);
         const timerID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
           this.settleTimerIDs.delete(timerID);
           if (!this.controller) return GLib.SOURCE_REMOVE;
@@ -155,6 +157,9 @@ export default class TesserGridExtension extends Extension {
             const managed = this.toManagedWindow(win);
             if (managed) {
               this.controller.applyMatchingRuleToWindow(managed);
+              if (managed.isStandardWindow !== false) {
+                this.controller.notifyWindowMembershipChanged();
+              }
             }
           } catch {
             // Window closed before settle
@@ -164,6 +169,17 @@ export default class TesserGridExtension extends Extension {
         this.settleTimerIDs.add(timerID);
       },
     );
+    // Attach lifecycle listeners (unmanaged + minimized) to already-open windows.
+    for (const actor of global.get_window_actors()) {
+      const win = actor.meta_window;
+      if (win) {
+        try {
+          this.toManagedWindow(win);
+        } catch {
+          // Ignore closing windows
+        }
+      }
+    }
     this.workspaceAddedSignalID = global.workspace_manager.connect("workspace-added", () => {
       this.publishRuntimeContext();
     });
@@ -173,6 +189,7 @@ export default class TesserGridExtension extends Extension {
     this.activeWorkspaceSignalID = global.workspace_manager.connect(
       "active-workspace-changed",
       () => {
+        this.controller?.onActiveWorkspaceChanged();
         this.updatePanelWorkspaceLabel();
         this.publishRuntimeContext();
       },
@@ -257,6 +274,7 @@ export default class TesserGridExtension extends Extension {
   }
 
   disable(): void {
+    this.controller?.dispose();
     this.stopDragPoll();
     for (const timerID of this.settleTimerIDs) {
       GLib.Source.remove(timerID);
@@ -334,6 +352,17 @@ export default class TesserGridExtension extends Extension {
       }
     }
     this.windowUnmanagedSignals.clear();
+    for (const [id, sigID] of this.windowMinimizedSignals.entries()) {
+      const win = this.windowRefs.get(id);
+      if (win) {
+        try {
+          win.disconnect(sigID);
+        } catch {
+          // Window already finalized
+        }
+      }
+    }
+    this.windowMinimizedSignals.clear();
     this.windowRefs.clear();
     this.lastFocusedWindow = null;
     this.activeGrabWindow = null;
@@ -354,6 +383,22 @@ export default class TesserGridExtension extends Extension {
         return win ? this.toManagedWindow(win) : null;
       },
       getVisibleWindows: (displayID) => this.readVisibleWindowsOnDisplay(displayID),
+      focusWindow: (windowID) => this.focusGnomeWindow(windowID),
+      scheduleTimer: (delayMs, callback) => {
+        const timerID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+          this.settleTimerIDs.delete(timerID);
+          callback();
+          return GLib.SOURCE_REMOVE;
+        });
+        this.settleTimerIDs.add(timerID);
+        return timerID;
+      },
+      cancelTimer: (handle) => {
+        if (typeof handle === "number" && this.settleTimerIDs.delete(handle)) {
+          GLib.Source.remove(handle);
+        }
+      },
+      isPointerDragActive: () => this.activeGrabMode !== null,
       getWindowFrame: (windowID) => {
         const win = this.windowRefs.get(windowID);
         if (!win) return null;
@@ -419,6 +464,61 @@ export default class TesserGridExtension extends Extension {
       applyWorkspaceAppVisibility: (assignedAppIDs, hideOtherApps, excludedAppIDs) =>
         this.applyGnomeWorkspaceAppVisibility(assignedAppIDs, hideOtherApps, excludedAppIDs),
     };
+  }
+
+  private focusGnomeWindow(windowID: string): Promise<boolean> {
+    const win = this.windowRefs.get(windowID);
+    if (!win) return Promise.resolve(false);
+    const targetID = win.get_id();
+    try {
+      if (win.minimized) {
+        win.unminimize();
+      }
+      win.activate(global.get_current_time());
+      if (global.display.get_focus_window()?.get_id() === targetID) {
+        this.lastFocusedWindow = win;
+        return Promise.resolve(true);
+      }
+    } catch {
+      return Promise.resolve(false);
+    }
+
+    return new Promise<boolean>((resolve) => {
+      let attempt = 0;
+      const poll = () => {
+        attempt += 1;
+        try {
+          const current = this.windowRefs.get(windowID);
+          if (!current) {
+            resolve(false);
+            return;
+          }
+          if (global.display.get_focus_window()?.get_id() === targetID) {
+            this.lastFocusedWindow = current;
+            resolve(true);
+            return;
+          }
+          if (attempt >= 8) {
+            resolve(false);
+            return;
+          }
+          const timerID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 40, () => {
+            this.settleTimerIDs.delete(timerID);
+            poll();
+            return GLib.SOURCE_REMOVE;
+          });
+          this.settleTimerIDs.add(timerID);
+        } catch {
+          resolve(false);
+        }
+      };
+      const firstTimerID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 40, () => {
+        this.settleTimerIDs.delete(firstTimerID);
+        poll();
+        return GLib.SOURCE_REMOVE;
+      });
+      this.settleTimerIDs.add(firstTimerID);
+    });
   }
 
   private readVisibleWindowsOnDisplay(displayID: string): ManagedWindowInfo[] {
@@ -737,10 +837,20 @@ export default class TesserGridExtension extends Extension {
       return null;
     }
     const id = String(win.get_id());
+    const isStandard = type === Meta.WindowType.NORMAL;
     if (!this.windowRefs.has(id)) {
       this.windowRefs.set(id, win);
       try {
         const sigID = win.connect("unmanaged", () => {
+          const minSig = this.windowMinimizedSignals.get(id);
+          if (minSig !== undefined) {
+            try {
+              win.disconnect(minSig);
+            } catch {
+              // Window already finalized
+            }
+            this.windowMinimizedSignals.delete(id);
+          }
           this.windowRefs.delete(id);
           this.windowUnmanagedSignals.delete(id);
           if (this.lastFocusedWindow === win) {
@@ -749,6 +859,12 @@ export default class TesserGridExtension extends Extension {
           this.controller?.onWindowClosed(id);
         });
         this.windowUnmanagedSignals.set(id, sigID);
+        if (isStandard) {
+          const minSigID = win.connect("notify::minimized", () => {
+            this.controller?.notifyWindowMembershipChanged();
+          });
+          this.windowMinimizedSignals.set(id, minSigID);
+        }
       } catch {
         // Ignore if window already unmanaged
       }
@@ -761,6 +877,7 @@ export default class TesserGridExtension extends Extension {
       frame: { x: r.x, y: r.y, width: r.width, height: r.height },
       isMovable: win.allows_move(),
       isResizable: win.allows_resize(),
+      isStandardWindow: isStandard,
     };
   }
 
@@ -1164,6 +1281,31 @@ export default class TesserGridExtension extends Extension {
     });
     menu.addMenuItem(tileAllItem);
 
+    const tileDwindleItem = new PopupMenu.PopupMenuItem(t("Tile Windows with Dwindle"));
+    tileDwindleItem.setSensitive(!settings.isPaused);
+    tileDwindleItem.connect("activate", () => {
+      this.controller?.tileAllOpenWindows(true, true);
+    });
+    menu.addMenuItem(tileDwindleItem);
+
+    // Focus Window submenu
+    const focusMenu = new PopupMenu.PopupSubMenuMenuItem(t("Focus Window"));
+    const focusDirs: ReadonlyArray<[string, "left" | "right" | "up" | "down"]> = [
+      [t("Focus Left"), "left"],
+      [t("Focus Right"), "right"],
+      [t("Focus Up"), "up"],
+      [t("Focus Down"), "down"],
+    ];
+    for (const [label, dir] of focusDirs) {
+      const fi = new PopupMenu.PopupMenuItem(label);
+      fi.setSensitive(!settings.isPaused);
+      fi.connect("activate", () => {
+        void this.controller?.focusNeighbor(dir, true);
+      });
+      focusMenu.menu.addMenuItem(fi);
+    }
+    menu.addMenuItem(focusMenu);
+
     // Swap Window submenu
     const swapMenu = new PopupMenu.PopupSubMenuMenuItem(t("Swap Window"));
     const swapDirs: ReadonlyArray<[string, "left" | "right" | "up" | "down"]> = [
@@ -1534,6 +1676,7 @@ export default class TesserGridExtension extends Extension {
       "Drag-to-Snap Overlay",
       settings.enableDragToSnap,
     );
+    dragToggle.setSensitive(!settings.isPaused);
     dragToggle.connect("toggled", (_item, checked) => {
       if (!this.controller) return;
       this.controller.replaceState({
@@ -1542,6 +1685,16 @@ export default class TesserGridExtension extends Extension {
       });
     });
     menu.addMenuItem(dragToggle);
+
+    const autoTileToggle = new PopupMenu.PopupSwitchMenuItem(
+      t("Automatically Tile Windows"),
+      settings.automaticTiling,
+    );
+    autoTileToggle.setSensitive(!settings.isPaused);
+    autoTileToggle.connect("toggled", (_item, checked) => {
+      this.controller?.setAutomaticTiling(checked);
+    });
+    menu.addMenuItem(autoTileToggle);
 
     const linkedToggle = new PopupMenu.PopupSwitchMenuItem(
       "Linked Window Resizing",

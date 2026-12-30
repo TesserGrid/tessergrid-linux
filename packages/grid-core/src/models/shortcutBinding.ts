@@ -1,4 +1,4 @@
-/** Global keyboard shortcut actions supported by TesserGrid (1:1 parity with tessergrid-macos v0.2.2). */
+/** Global keyboard shortcut actions supported by TesserGrid (1:1 parity with tessergrid-macos v0.3.0). */
 export type ShortcutAction =
   | "moveLeft"
   | "moveRight"
@@ -8,6 +8,10 @@ export type ShortcutAction =
   | "moveToPreviousDisplay"
   | "moveToNextDesktop"
   | "moveToPreviousDesktop"
+  | "focusLeft"
+  | "focusRight"
+  | "focusUp"
+  | "focusDown"
   | "swapLeft"
   | "swapRight"
   | "swapUp"
@@ -31,6 +35,7 @@ export type ShortcutAction =
   | "centerWindow"
   | "quickSnapOverlay"
   | "tileAllWindows"
+  | "tileDwindle"
   | "snapFullGrid"
   | "undoLastSnap"
   | "toggleGridEditor"
@@ -48,6 +53,10 @@ export const ALL_SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   "moveToPreviousDisplay",
   "moveToNextDesktop",
   "moveToPreviousDesktop",
+  "focusLeft",
+  "focusRight",
+  "focusUp",
+  "focusDown",
   "swapLeft",
   "swapRight",
   "swapUp",
@@ -71,6 +80,7 @@ export const ALL_SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   "centerWindow",
   "quickSnapOverlay",
   "tileAllWindows",
+  "tileDwindle",
   "snapFullGrid",
   "undoLastSnap",
   "toggleGridEditor",
@@ -80,10 +90,11 @@ export const ALL_SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   "togglePause",
 ];
 
-export type ShortcutCategory = "move" | "expand" | "shrink" | "quickSnap" | "workspace";
+export type ShortcutCategory = "move" | "focus" | "expand" | "shrink" | "quickSnap" | "workspace";
 
 export const ALL_SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = [
   "move",
+  "focus",
   "expand",
   "shrink",
   "quickSnap",
@@ -92,6 +103,7 @@ export const ALL_SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = [
 
 export const SHORTCUT_CATEGORY_LABELS: Record<ShortcutCategory, string> = {
   move: "Move Window",
+  focus: "Focus Window",
   expand: "Expand Span",
   shrink: "Shrink Span",
   quickSnap: "Quick Snap",
@@ -115,6 +127,10 @@ export const SHORTCUT_ACTION_METADATA: Record<ShortcutAction, ShortcutActionMeta
   moveToPreviousDisplay: { action: "moveToPreviousDisplay", title: "Move Window to Previous Display", category: "move", schemaKey: "move-to-previous-display" },
   moveToNextDesktop: { action: "moveToNextDesktop", title: "Move Window to Next Desktop", category: "move", schemaKey: "move-to-next-desktop" },
   moveToPreviousDesktop: { action: "moveToPreviousDesktop", title: "Move Window to Previous Desktop", category: "move", schemaKey: "move-to-previous-desktop" },
+  focusLeft: { action: "focusLeft", title: "Focus Window Left", category: "focus", schemaKey: "focus-left" },
+  focusRight: { action: "focusRight", title: "Focus Window Right", category: "focus", schemaKey: "focus-right" },
+  focusUp: { action: "focusUp", title: "Focus Window Up", category: "focus", schemaKey: "focus-up" },
+  focusDown: { action: "focusDown", title: "Focus Window Down", category: "focus", schemaKey: "focus-down" },
   swapLeft: { action: "swapLeft", title: "Swap Window Left", category: "move", schemaKey: "swap-left" },
   swapRight: { action: "swapRight", title: "Swap Window Right", category: "move", schemaKey: "swap-right" },
   swapUp: { action: "swapUp", title: "Swap Window Up", category: "move", schemaKey: "swap-up" },
@@ -141,6 +157,7 @@ export const SHORTCUT_ACTION_METADATA: Record<ShortcutAction, ShortcutActionMeta
   centerWindow: { action: "centerWindow", title: "Center Window", category: "quickSnap", schemaKey: "center-window" },
   quickSnapOverlay: { action: "quickSnapOverlay", title: "Quick Snap Overlay", category: "quickSnap", schemaKey: "quick-snap-overlay" },
   tileAllWindows: { action: "tileAllWindows", title: "Tile All Open Windows", category: "quickSnap", schemaKey: "tile-all-windows" },
+  tileDwindle: { action: "tileDwindle", title: "Tile Windows with Dwindle", category: "quickSnap", schemaKey: "tile-dwindle" },
 
   snapFullGrid: { action: "snapFullGrid", title: "Snap to Full Grid", category: "workspace", schemaKey: "snap-full-grid" },
   undoLastSnap: { action: "undoLastSnap", title: "Undo Last Snap", category: "workspace", schemaKey: "undo-last-snap" },

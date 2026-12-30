@@ -681,8 +681,8 @@ describe("Pass 1: WindowFrameHistory, ShortcutCatalog, ModifierLabels, DisplayHe
     expect(minHist.trackedWindowCount).toBe(0);
   });
 
-  it("ShortcutCatalog covers all 38 actions with zero default self-conflicts and full formatting/parsing", () => {
-    expect(ALL_SHORTCUT_ACTIONS).toHaveLength(38);
+  it("ShortcutCatalog covers all 43 actions with zero default self-conflicts and full formatting/parsing", () => {
+    expect(ALL_SHORTCUT_ACTIONS).toHaveLength(43);
     const defaults = defaultLinuxShortcuts();
     expect(findShortcutConflicts(defaults).size).toBe(0);
 

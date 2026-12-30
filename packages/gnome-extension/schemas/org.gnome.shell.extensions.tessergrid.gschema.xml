@@ -55,6 +55,22 @@
       <default>[]</default>
       <summary>Move Window to Previous Desktop</summary>
     </key>
+    <key name="focus-left" type="as">
+      <default>[]</default>
+      <summary>Focus Window Left</summary>
+    </key>
+    <key name="focus-right" type="as">
+      <default>[]</default>
+      <summary>Focus Window Right</summary>
+    </key>
+    <key name="focus-up" type="as">
+      <default>[]</default>
+      <summary>Focus Window Up</summary>
+    </key>
+    <key name="focus-down" type="as">
+      <default>[]</default>
+      <summary>Focus Window Down</summary>
+    </key>
     <key name="swap-left" type="as">
       <default>[]</default>
       <summary>Swap Window Left</summary>
@@ -149,6 +165,10 @@
     <key name="tile-all-windows" type="as">
       <default>[]</default>
       <summary>Tile All Open Windows</summary>
+    </key>
+    <key name="tile-dwindle" type="as">
+      <default>[]</default>
+      <summary>Tile Windows with Dwindle</summary>
     </key>
 
     <key name="snap-full-grid" type="as">

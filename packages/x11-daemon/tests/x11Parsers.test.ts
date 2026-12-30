@@ -6,7 +6,9 @@ import { runCli } from "../src/cli.js";
 import {
   applyX11FrameExtents,
   normalizeX11ClientFrame,
+  normalizeX11WindowId,
   parseActiveWindowId,
+  parseClientListStacking,
   parseFrameExtents,
   parseNetWorkarea,
   parseWmClass,
@@ -49,6 +51,15 @@ describe("X11 EWMH & XRandR parsers", () => {
     expect(parseActiveWindowId("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x3a00007")).toBe(
       "0x3a00007",
     );
+    expect(parseActiveWindowId("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x03a00007")).toBe(
+      "0x3a00007",
+    );
+    expect(normalizeX11WindowId("0x0040000A")).toBe("0x40000a");
+    expect(
+      parseClientListStacking(
+        "_NET_CLIENT_LIST_STACKING(WINDOW): window id # 0x01000001, 0x02000002, 0x03000003",
+      ),
+    ).toEqual(["0x3000003", "0x2000002", "0x1000001"]);
     expect(parseActiveWindowId("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0")).toBeNull();
     expect(parseWmClass('WM_CLASS(STRING) = "Navigator", "firefox"')).toBe("firefox");
     expect(parseXpropCardinal("_NET_CURRENT_DESKTOP(CARDINAL) = 2")).toBe(2);
@@ -130,6 +141,13 @@ describe("X11 EWMH & XRandR parsers", () => {
       expect(logSpy).toHaveBeenCalledWith("Grid Layout Locked");
       expect(await runCli(["toggle-lock"])).toBe(0);
       expect(logSpy).toHaveBeenCalledWith("Grid Layout Unlocked");
+
+      expect(await runCli(["auto-tile", "on"])).toBe(0);
+      expect(logSpy).toHaveBeenCalledWith("Automatically Tile Windows: enabled");
+      expect(await runCli(["auto-tile", "off"])).toBe(0);
+      expect(logSpy).toHaveBeenCalledWith("Automatically Tile Windows: disabled");
+      expect(await runCli(["auto-tile", "invalid"])).toBe(1);
+      expect(await runCli(["focus", "diagonal"])).toBe(1);
 
       const exportPath = path.join(tmpDir, "exported.json");
       expect(await runCli(["export", exportPath])).toBe(0);

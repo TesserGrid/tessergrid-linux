@@ -1,9 +1,11 @@
 import {
   centeredRect,
+  dwindleLayout,
   expandedTarget,
   halfTarget,
   movedTarget,
   nearestTarget,
+  neighborIndex,
   quarterTarget,
   rectForTarget,
   resolveTiles,
@@ -55,7 +57,12 @@ import {
   layoutsEqual,
   removeTrack,
 } from "../models/gridLayout.js";
-import { type SnapTarget, snapTargetsEqual, tileSnapTarget } from "../models/gridTile.js";
+import {
+  type ResolvedTile,
+  type SnapTarget,
+  snapTargetsEqual,
+  tileSnapTarget,
+} from "../models/gridTile.js";
 import {
   type CreateLogicalWorkspaceInput,
   type LogicalWorkspace,
@@ -120,6 +127,64 @@ export interface ManagedWindowInfo {
   readonly frame: Rect;
   readonly isMovable?: boolean;
   readonly isResizable?: boolean;
+  /** When `false`, indicates a dialog/utility/floating window skipped by automatic tiling. Defaults to `true`. */
+  readonly isStandardWindow?: boolean;
+}
+
+/** Outcome of a directional window focus request. */
+export type FocusNeighborResult = "focused" | "noNeighbor" | "failed";
+
+/** Cooperative cancellation token passed to queued directional focus operations. */
+export interface FocusCancellationToken {
+  readonly cancelled: boolean;
+  onCancel(callback: () => void): void;
+}
+
+/** Snapshot of visible standard window IDs on one display/workspace for automatic tiling. */
+export interface AutomaticMembership {
+  readonly spaceID: string | null;
+  readonly windowIDs: ReadonlySet<string>;
+}
+
+/**
+ * Returns `true` when `current` represents an actual window membership change within the same
+ * workspace/desktop compared to `previous` (ignoring initial baselines, empty sets, reordering,
+ * and workspace/desktop switches).
+ */
+export function shouldAutomaticallyTile(
+  current: AutomaticMembership,
+  previous: AutomaticMembership | undefined,
+): boolean {
+  if (!previous || previous.spaceID !== current.spaceID) return false;
+  if (current.windowIDs.size === 0) return false;
+  if (current.windowIDs.size !== previous.windowIDs.size) return true;
+  for (const id of current.windowIDs) {
+    if (!previous.windowIDs.has(id)) return true;
+  }
+  return false;
+}
+
+/**
+ * Filters `tiles` to exclude tiles substantially overlapped by `reservedFrames` (e.g. windows
+ * governed by per-app rules), tolerating touching edges and minor rounding spillover (`<= overlapTolerance`).
+ */
+export function availableTilesReservingFrames(
+  tiles: readonly ResolvedTile[],
+  reservedFrames: readonly Rect[],
+  overlapTolerance = 4.0,
+): ResolvedTile[] {
+  const standardizedFrames = reservedFrames.map(standardizeRect);
+  return tiles.filter((tile) => {
+    const tileRect = standardizeRect(tile.rect);
+    return !standardizedFrames.some((frame) => {
+      const overlap = rectIntersection(tileRect, frame);
+      return (
+        overlap !== null &&
+        overlap.width > overlapTolerance &&
+        overlap.height > overlapTolerance
+      );
+    });
+  });
 }
 
 /** Active keyboard modifier state during a pointer drag or resize. */
@@ -159,8 +224,16 @@ export interface CompositorAdapter {
   getFocusedWindow(): ManagedWindowInfo | null;
   /** Enumerates visible, resizable standard windows on `displayID` in front-to-back z-order. */
   getVisibleWindows?(displayID: string): ManagedWindowInfo[];
+  /** Activates/focuses the window identified by `windowID`, resolving to `true` once focused. */
+  focusWindow?(windowID: string): boolean | Promise<boolean>;
   getWindowFrame(windowID: string): Rect | null;
   setWindowFrame(windowID: string, frame: Rect, constrainBounds?: Rect): boolean;
+  /** Optional platform timer hook (e.g. GLib.timeout_add or QML Timer) for debounced automatic tiling. */
+  scheduleTimer?(delayMs: number, callback: () => void): unknown;
+  /** Cancels a timer handle returned by `scheduleTimer`. */
+  cancelTimer?(handle: unknown): void;
+  /** Returns `true` while the user is actively dragging/interacting with a window outside `beginMoveDrag`. */
+  isPointerDragActive?(): boolean;
   persistState(state: WorkspaceState): void;
   showDragOverlay?(overlay: OverlayState): void;
   hideOverlay?(): void;
@@ -326,6 +399,40 @@ export function isModifierPressed(
 
 const MAX_SNAPPED_WINDOW_ENTRIES = 256;
 const MAX_RULE_APPLIED_WINDOW_IDS = 512;
+const AUTOMATIC_TILING_DEBOUNCE_MS = 300;
+
+interface MutableFocusToken extends FocusCancellationToken {
+  cancelled: boolean;
+  readonly callbacks: Array<() => void>;
+}
+
+function createFocusToken(): MutableFocusToken {
+  const token: MutableFocusToken = {
+    cancelled: false,
+    callbacks: [],
+    onCancel(callback: () => void) {
+      if (token.cancelled) {
+        callback();
+      } else {
+        token.callbacks.push(callback);
+      }
+    },
+  };
+  return token;
+}
+
+function cancelFocusToken(token: MutableFocusToken): void {
+  if (token.cancelled) return;
+  token.cancelled = true;
+  const cbs = token.callbacks.splice(0, token.callbacks.length);
+  for (const cb of cbs) {
+    try {
+      cb();
+    } catch {
+      // Ignore cancellation callback errors
+    }
+  }
+}
 
 function projectFrameBetweenRects(frame: Rect, srcBounds: Rect, dstBounds: Rect): Rect {
   const normX = srcBounds.width > 0 ? (frame.x - srcBounds.x) / srcBounds.width : 0;
@@ -404,10 +511,39 @@ export class TesserGridController {
     spaceID: string | null;
     layout: GridLayout;
   } | null = null;
+  private focusSession = 0;
+  private focusTail: Promise<void> = Promise.resolve();
+  private readonly activeFocusTokens = new Set<MutableFocusToken>();
+  private readonly automaticMembership = new Map<string, AutomaticMembership>();
+  private automaticTilingTimer: unknown = null;
 
   constructor(initialState: WorkspaceState, adapter: CompositorAdapter) {
     this._state = initialState;
     this.adapter = adapter;
+    if (this._state.settings.automaticTiling && !this._state.settings.isPaused) {
+      this.resetAutomaticMembership();
+    }
+  }
+
+  dispose(): void {
+    this.cancelAllFocusTasks();
+    this.cancelAutomaticTilingTimer();
+    this.cancelDrag();
+    this.dismissQuickSnapOverlay();
+  }
+
+  get automaticTiling(): boolean {
+    return this._state.settings.automaticTiling;
+  }
+
+  setAutomaticTiling(enabled: boolean): void {
+    if (this._state.settings.automaticTiling === enabled) return;
+    this._state = {
+      ...this._state,
+      settings: { ...this._state.settings, automaticTiling: enabled },
+    };
+    this.adapter.persistState(this._state);
+    this.resetAutomaticMembership();
   }
 
   get state(): WorkspaceState {
@@ -838,6 +974,7 @@ export class TesserGridController {
     if (showFeedback) {
       this.emitToast(ctx.display, t("Moved Window"), targetTitle);
     }
+    this.resetAutomaticMembership();
     return true;
   }
 
@@ -898,6 +1035,7 @@ export class TesserGridController {
       const layout = resolveLayoutForWorkspace(this._state, targetDisplay.id, spaceID);
       this.emitToast(targetDisplay, title, layout.name);
     }
+    this.resetAutomaticMembership();
     return true;
   }
 
@@ -906,11 +1044,32 @@ export class TesserGridController {
   }
 
   setGridEditorOpen(open: boolean): void {
+    const wasOpen = this._isGridEditorOpen;
     this._isGridEditorOpen = open;
+    if (wasOpen && !open) {
+      this.resetAutomaticMembership();
+    }
   }
 
   replaceState(nextState: WorkspaceState, persist = true): void {
+    const prevSettings = this._state.settings;
     this._state = nextState;
+    if (nextState.settings.isPaused && !prevSettings.isPaused) {
+      this.cancelAllFocusTasks();
+      this.cancelDrag();
+      this.dismissQuickSnapOverlay();
+    }
+    if (
+      nextState.settings.automaticTiling !== prevSettings.automaticTiling ||
+      nextState.settings.isPaused !== prevSettings.isPaused ||
+      nextState.settings.excludedAppIdentifiers.length !==
+        prevSettings.excludedAppIdentifiers.length ||
+      nextState.settings.excludedAppIdentifiers.some(
+        (id, i) => id !== prevSettings.excludedAppIdentifiers[i],
+      )
+    ) {
+      this.resetAutomaticMembership();
+    }
     if (persist) {
       this.adapter.persistState(this._state);
     }
@@ -919,6 +1078,7 @@ export class TesserGridController {
   isAppExcluded(appID: string | null | undefined): boolean {
     if (!appID) return false;
     const normalized = appID.trim().toLowerCase();
+    if (!normalized) return false;
     return this._state.settings.excludedAppIdentifiers.some(
       (id) => id.trim().toLowerCase() === normalized,
     );
@@ -936,6 +1096,76 @@ export class TesserGridController {
     }
     if (this.quickSnapContext?.window.id === windowID) {
       this.dismissQuickSnapOverlay();
+    }
+    this.notifyWindowMembershipChanged();
+  }
+
+  /** Called by platform adapters when connected displays or work areas change. */
+  onDisplaysChanged(): void {
+    this.resetAutomaticMembership();
+    this.realignAllDisplays();
+  }
+
+  /** Called by platform adapters when the active virtual desktop/workspace changes. */
+  onActiveWorkspaceChanged(): void {
+    this.resetAutomaticMembership();
+  }
+
+  /** Resets the automatic tiling membership baseline without moving windows. */
+  resetAutomaticMembership(): void {
+    this.cancelAutomaticTilingTimer();
+    this.automaticMembership.clear();
+    if (this._state.settings.automaticTiling && !this._state.settings.isPaused) {
+      // Capture current baseline immediately so the next real membership change triggers a reflow.
+      this.updateAutomaticMembership();
+    }
+  }
+
+  /** Schedules a debounced automatic tiling check after window open/close/minimize/restore/hide events. */
+  notifyWindowMembershipChanged(): void {
+    if (!this._state.settings.automaticTiling || this._state.settings.isPaused) return;
+    this.cancelAutomaticTilingTimer();
+    this.scheduleAutomaticTilingTimer(() => {
+      this.automaticTilingTimer = null;
+      if (!this._state.settings.automaticTiling || this._state.settings.isPaused) return;
+      if (this._isGridEditorOpen) return;
+      if (
+        this.moveDrag !== null ||
+        this.resizeDrag !== null ||
+        this._isQuickSnapOverlayOpen ||
+        this.adapter.isPointerDragActive?.()
+      ) {
+        this.notifyWindowMembershipChanged();
+        return;
+      }
+      this.updateAutomaticMembership();
+    });
+  }
+
+  /**
+   * Evaluates current per-display/workspace window membership, reflowing standard non-excluded
+   * windows when membership changes within the same workspace and advancing the baseline.
+   */
+  updateAutomaticMembership(): void {
+    if (!this._state.settings.automaticTiling || this._state.settings.isPaused) return;
+    const displays = this.adapter.getDisplays();
+    for (const display of displays) {
+      const spaceID = this.adapter.getActiveWorkspace(display.id)?.id ?? null;
+      const candidates = (this.adapter.getVisibleWindows?.(display.id) ?? []).filter(
+        (w) =>
+          !this.isAppExcluded(w.appID) &&
+          w.isResizable !== false &&
+          w.isStandardWindow !== false,
+      );
+      const membership: AutomaticMembership = {
+        spaceID,
+        windowIDs: new Set(candidates.map((w) => w.id)),
+      };
+      if (shouldAutomaticallyTile(membership, this.automaticMembership.get(display.id))) {
+        this.reflowAutomaticWindows(candidates, display, spaceID);
+      }
+      // Always advance the baseline so unmovable windows or fully-reserved layouts never loop.
+      this.automaticMembership.set(display.id, membership);
     }
   }
 
@@ -979,6 +1209,18 @@ export class TesserGridController {
         break;
       case "moveToPreviousDesktop":
         this.moveFrontWindowToAdjacentDesktop(-1, true);
+        break;
+      case "focusLeft":
+        void this.focusNeighbor("left", true);
+        break;
+      case "focusRight":
+        void this.focusNeighbor("right", true);
+        break;
+      case "focusUp":
+        void this.focusNeighbor("up", true);
+        break;
+      case "focusDown":
+        void this.focusNeighbor("down", true);
         break;
       case "swapLeft":
         this.swapFrontWindow("left", true);
@@ -1049,6 +1291,9 @@ export class TesserGridController {
       case "tileAllWindows":
         this.tileAllOpenWindows(true);
         break;
+      case "tileDwindle":
+        this.tileAllOpenWindows(true, true);
+        break;
       case "snapFullGrid":
         this.snapFrontWindowFullGrid(true);
         break;
@@ -1076,6 +1321,108 @@ export class TesserGridController {
     }
   }
 
+  // MARK: - Directional Window Focus
+
+  /** Cancels any in-flight and queued directional focus tasks. */
+  cancelAllFocusTasks(): void {
+    this.focusSession += 1;
+    for (const token of this.activeFocusTokens) {
+      cancelFocusToken(token);
+    }
+    this.activeFocusTokens.clear();
+    this.focusTail = Promise.resolve();
+  }
+
+  /**
+   * Serializes focus operations so rapid consecutive focus shortcuts wait for the previous
+   * activation to settle before resolving the next origin window. Pausing cancels both
+   * in-flight and queued operations.
+   */
+  enqueueFocus<T>(
+    operation: (token: FocusCancellationToken) => T | Promise<T>,
+  ): Promise<T | undefined> {
+    const previous = this.focusTail;
+    const session = this.focusSession;
+    const token = createFocusToken();
+    this.activeFocusTokens.add(token);
+
+    let resultValue: T | undefined;
+    const nextTail = previous
+      .catch(() => {})
+      .then(async () => {
+        if (this.focusSession !== session || this._state.settings.isPaused || token.cancelled) {
+          return;
+        }
+        try {
+          resultValue = await operation(token);
+        } finally {
+          this.activeFocusTokens.delete(token);
+        }
+      });
+
+    this.focusTail = nextTail;
+    return nextTail.then(() => resultValue);
+  }
+
+  /**
+   * Moves keyboard focus to the nearest visible, resizable standard window in `direction` on the
+   * current display without rearranging any windows. Quiet no-op when no neighbor exists; shows
+   * `"Unable to Focus Window"` toast only when activation actually fails.
+   */
+  async focusNeighbor(
+    direction: GridDirection,
+    showFeedback = true,
+  ): Promise<FocusNeighborResult> {
+    if (this._state.settings.isPaused) return "noNeighbor";
+    const session = this.focusSession;
+    const outcome = await this.enqueueFocus<FocusNeighborResult>(async (token) => {
+      if (token.cancelled || this.focusSession !== session || this._state.settings.isPaused) {
+        return "noNeighbor";
+      }
+      const window = this.focusedEligibleWindow();
+      if (!window) return "noNeighbor";
+      const originFrame = this.adapter.getWindowFrame(window.id) ?? window.frame;
+      const displays = this.adapter.getDisplays();
+      const display = displayForWindowFrame(displays, originFrame) ?? primaryDisplay(displays);
+      if (!display) return "noNeighbor";
+
+      const candidates = (this.adapter.getVisibleWindows?.(display.id) ?? []).filter(
+        (w) =>
+          w.id !== window.id &&
+          !this.isAppExcluded(w.appID) &&
+          w.isResizable !== false,
+      );
+      if (candidates.length === 0) return "noNeighbor";
+
+      const candidateFrames = candidates.map(
+        (w) => this.adapter.getWindowFrame(w.id) ?? w.frame,
+      );
+      const idx = neighborIndex(originFrame, direction, candidateFrames);
+      if (idx === null) return "noNeighbor";
+
+      const target = candidates[idx]!;
+      if (!this.adapter.focusWindow) {
+        if (showFeedback && !token.cancelled && this.focusSession === session && !this._state.settings.isPaused) {
+          this.emitToast(display, t("Unable to Focus Window"), "");
+        }
+        return "failed";
+      }
+
+      const ok = await this.adapter.focusWindow(target.id);
+      if (token.cancelled || this.focusSession !== session || this._state.settings.isPaused) {
+        return "noNeighbor";
+      }
+      if (ok) {
+        return "focused";
+      }
+      if (showFeedback) {
+        this.emitToast(display, t("Unable to Focus Window"), "");
+      }
+      return "failed";
+    });
+    return outcome ?? "noNeighbor";
+  }
+
   // MARK: - Window Snapping
 
   snapWindow(
@@ -1085,6 +1432,7 @@ export class TesserGridController {
     display: DisplayInfo,
     spaceID: string | null,
     overrideUndoFrame?: Rect,
+    trackSnappedState = true,
   ): boolean {
     if (this.isAppExcluded(window.appID)) return false;
     if (window.isResizable === false) return false;
@@ -1101,14 +1449,18 @@ export class TesserGridController {
 
     const applied = this.adapter.setWindowFrame(window.id, targetFrame, display.workArea);
     if (applied) {
-      this.recordSnappedEntry({
-        windowID: window.id,
-        appID: window.appID,
-        displayID: display.id,
-        spaceID,
-        target: clamped,
-        originalSize,
-      });
+      if (trackSnappedState) {
+        this.recordSnappedEntry({
+          windowID: window.id,
+          appID: window.appID,
+          displayID: display.id,
+          spaceID,
+          target: clamped,
+          originalSize,
+        });
+      } else {
+        this.snappedWindows.delete(window.id);
+      }
     }
     return applied;
   }
@@ -1224,23 +1576,23 @@ export class TesserGridController {
 
   /**
    * Arranges all visible, resizable standard windows on the active display sequentially across
-   * the current regular or dynamic mosaic grid (focused window in Tile 1, wrapping if windows > tiles).
+   * the current regular or dynamic mosaic grid (or a one-shot Dwindle mosaic layout when
+   * `dwindle` is `true`), placing the focused window first when eligible.
    */
-  tileAllOpenWindows(showFeedback = false): number {
+  tileAllOpenWindows(showFeedback = false, dwindle = false): number {
     if (this._state.settings.isPaused) return 0;
     const display = this.resolveActiveDisplay();
     if (!display) return 0;
     const spaceID = this.adapter.getActiveWorkspace(display.id)?.id ?? null;
-    const layout = resolveLayoutForWorkspace(this._state, display.id, spaceID);
-    const tiles = resolveTiles(layout, display.workArea);
-    if (tiles.length === 0) return 0;
+    const activeLayout = resolveLayoutForWorkspace(this._state, display.id, spaceID);
 
     const visible = (this.adapter.getVisibleWindows?.(display.id) ?? []).filter(
       (w) => !this.isAppExcluded(w.appID) && w.isResizable !== false,
     );
+    const subtitle = dwindle ? "Dwindle" : activeLayout.name;
     if (visible.length === 0) {
       if (showFeedback) {
-        this.emitToast(display, t("No Windows to Tile"), layout.name);
+        this.emitToast(display, t("No Windows to Tile"), subtitle);
       }
       return 0;
     }
@@ -1256,23 +1608,54 @@ export class TesserGridController {
       }
     }
 
+    let layout = activeLayout;
+    if (dwindle) {
+      const temporary = dwindleLayout(activeLayout, ordered.length, display.workArea);
+      if (!temporary) {
+        if (showFeedback) {
+          this.emitToast(display, t("Too Many Windows for Dwindle"), "");
+        }
+        return 0;
+      }
+      layout = temporary;
+    }
+
+    const tiles = resolveTiles(layout, display.workArea);
+    if (tiles.length === 0) return 0;
+
     let tiledCount = 0;
     for (let i = 0; i < ordered.length; i += 1) {
       const win = ordered[i]!;
       const tile = tiles[i % tiles.length]!;
-      if (this.snapWindow(win, tileSnapTarget(tile), layout, display, spaceID)) {
+      // Temporary Dwindle mosaic leaf IDs have no meaning in the saved grid.
+      if (this.snapWindow(win, tileSnapTarget(tile), layout, display, spaceID, undefined, !dwindle)) {
         tiledCount += 1;
       }
     }
 
     if (showFeedback) {
+      if (dwindle && tiledCount < ordered.length) {
+        this.emitToast(
+          display,
+          t("Tiled {count} of {total} Windows", { count: tiledCount, total: ordered.length }),
+          subtitle,
+        );
+        return tiledCount;
+      }
       const heading =
-        tiledCount === 1
-          ? t("Tiled 1 Window")
-          : t("Tiled {count} Windows", { count: tiledCount });
-      this.emitToast(display, heading, layout.name);
+        tiledCount === 0
+          ? t("No Windows to Tile")
+          : tiledCount === 1
+            ? t("Tiled 1 Window")
+            : t("Tiled {count} Windows", { count: tiledCount });
+      this.emitToast(display, heading, subtitle);
     }
     return tiledCount;
+  }
+
+  /** Convenience helper arranging visible windows on the active display using a one-shot Dwindle split tree. */
+  tileWindowsWithDwindle(showFeedback = false): number {
+    return this.tileAllOpenWindows(showFeedback, true);
   }
 
   /**
@@ -1454,6 +1837,9 @@ export class TesserGridController {
     }
 
     const ok = this.snapWindow(focused, destTarget, destLayout, destDisplay, destSpaceID);
+    if (ok) {
+      this.resetAutomaticMembership();
+    }
     if (ok && showFeedback) {
       this.emitSnapFeedback(destDisplay, destLayout, destTarget);
     }
@@ -1519,6 +1905,7 @@ export class TesserGridController {
   togglePause(showFeedback = false): boolean {
     const nextPaused = !this._state.settings.isPaused;
     if (nextPaused) {
+      this.cancelAllFocusTasks();
       this.cancelDrag();
       this.dismissQuickSnapOverlay();
     }
@@ -1527,6 +1914,7 @@ export class TesserGridController {
       settings: { ...this._state.settings, isPaused: nextPaused },
     };
     this.adapter.persistState(this._state);
+    this.resetAutomaticMembership();
 
     if (showFeedback) {
       const display = this.resolveActiveDisplay();
@@ -1683,8 +2071,10 @@ export class TesserGridController {
 
   /** Resets all preferences back to factory defaults while keeping layouts and assignments. */
   resetAllSettingsToDefaults(): void {
+    this.cancelAllFocusTasks();
     this._state = resetSettingsToDefaults(this._state);
     this.adapter.persistState(this._state);
+    this.resetAutomaticMembership();
   }
 
   /** Resets all grid layouts and monitor/workspace assignments back to built-in starter presets, keeping settings. */
@@ -2077,6 +2467,75 @@ export class TesserGridController {
   }
 
   // MARK: - Private Helpers
+
+  private scheduleAutomaticTilingTimer(callback: () => void): void {
+    if (this.adapter.scheduleTimer) {
+      this.automaticTilingTimer = this.adapter.scheduleTimer(
+        AUTOMATIC_TILING_DEBOUNCE_MS,
+        callback,
+      );
+      return;
+    }
+    const g = globalThis as {
+      setTimeout?: (cb: () => void, ms: number) => unknown;
+    };
+    if (typeof g.setTimeout === "function") {
+      this.automaticTilingTimer = g.setTimeout(callback, AUTOMATIC_TILING_DEBOUNCE_MS);
+    } else {
+      callback();
+    }
+  }
+
+  private cancelAutomaticTilingTimer(): void {
+    if (this.automaticTilingTimer === null) return;
+    const handle = this.automaticTilingTimer;
+    this.automaticTilingTimer = null;
+    if (this.adapter.cancelTimer) {
+      this.adapter.cancelTimer(handle);
+      return;
+    }
+    const g = globalThis as {
+      clearTimeout?: (id: unknown) => void;
+    };
+    if (typeof g.clearTimeout === "function") {
+      g.clearTimeout(handle);
+    }
+  }
+
+  private reflowAutomaticWindows(
+    candidates: readonly ManagedWindowInfo[],
+    display: DisplayInfo,
+    spaceID: string | null,
+  ): void {
+    const layout = resolveLayoutForWorkspace(this._state, display.id, spaceID);
+    const reservedFrames: Rect[] = [];
+    const windowsToTile: ManagedWindowInfo[] = [];
+
+    for (const win of candidates) {
+      if (
+        this._state.windowRules.length > 0 &&
+        matchingWindowRule(this._state, win.appID, win.title) !== null
+      ) {
+        reservedFrames.push(this.adapter.getWindowFrame(win.id) ?? win.frame);
+      } else {
+        windowsToTile.push(win);
+      }
+    }
+
+    if (windowsToTile.length === 0) return;
+    const tiles = availableTilesReservingFrames(
+      resolveTiles(layout, display.workArea),
+      reservedFrames,
+    );
+    if (tiles.length === 0) return;
+
+    const count = Math.min(windowsToTile.length, tiles.length);
+    for (let i = 0; i < count; i += 1) {
+      const win = windowsToTile[i]!;
+      const tile = tiles[i]!;
+      this.snapWindow(win, tileSnapTarget(tile), layout, display, spaceID);
+    }
+  }
 
   private shouldSuppressLinkedResize(modifiers: ModifierState): boolean {
     const settings = this._state.settings;
